@@ -1,0 +1,40 @@
+# OFC-Net Wave 18+ Built-In Shield & Viewport-First Preferences
+# Clean unified diff against /root/ofc_net_build_src/basilisk/app/profile/basilisk.js
+# (synced alongside 54_internaluserscripts.js and 63_viewport_first_shield.user.js).
+#
+--- a/basilisk/app/profile/basilisk.js
++++ b/basilisk/app/profile/basilisk.js
+@@ -622,7 +622,7 @@
+ pref("network.manage-offline-status", false);
+ 
+ // OFC-Net Wave 18+: disable DNS prefetch to avoid cold-host/tracker stalls.
+-pref("network.dns.disablePrefetch", false);
++pref("network.dns.disablePrefetch", true);
+ 
+ // Disable Network Predictor to improve privacy
+ pref("network.predictor.enabled", false);
+@@ -632,7 +632,7 @@
+ 
+// OFC-Net Wave 18+: disable speculative connections (avoids TLS handshake
+// storms on ad/tracker-heavy pages).
+-pref("network.http.speculative-parallel-limit", 2);
++pref("network.http.speculative-parallel-limit", 0);
+ 
+ // OFC-Net Wave 6: disable blocking OCSP round-trips on fresh/clean profiles.
+ pref("security.OCSP.enabled", 0);
+@@ -1363,11 +1363,16 @@
+ // OFC-Net Wave 16: bounded image cache + async-pan-zoom off + autoplay defaults
+ pref("layers.async-pan-zoom.enabled", false);
+ pref("image.mem.surfacecache.max_size_kb", 65536);
+-pref("media.autoplay.enabled", true);
++pref("media.autoplay.enabled", false);
+ pref("gfx.canvas.azure.accelerated", false);
+ 
+ // OFC-Net W18: faster first paint / HTML5 parser flush cadence.
+ pref("html5.flushtimer.initialdelay", 50);
+ pref("nglayout.initialpaint.delay", 50);
++
++// OFC-Net W18+: Built-in Pre-SSL Shield + Viewport-First defaults
++pref("ofc.net.shield.enabled", true);
++pref("ofc.net.viewport_first.enabled", true);
++pref("layout.css.has-selector.enabled", false);

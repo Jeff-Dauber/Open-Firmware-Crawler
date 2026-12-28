@@ -1,0 +1,83 @@
+--- a/basilisk/internaluserscripts/components/internaluserscripts.js
++++ b/basilisk/internaluserscripts/components/internaluserscripts.js
+@@ -91,13 +91,42 @@ InternalUserscriptsService.prototype = {
+     if (!win) {
+       return;
+     }
++    let docURI = null;
+     try {
+       let doc = win.document;
+-      let uri = doc && doc.documentURIObject;
+-      if (uri && (uri.schemeIs("chrome") || uri.schemeIs("resource"))) {
++      docURI = doc && doc.documentURIObject;
++      if (
++        docURI &&
++        (docURI.schemeIs("chrome") ||
++          docURI.schemeIs("resource") ||
++          docURI.schemeIs("about"))
++      ) {
+         return;
+       }
+     } catch (e) {}
++    let docHost = "";
++    let isHttps = false;
++    try {
++      if (docURI) {
++        isHttps = docURI.schemeIs("https");
++        docHost = String(docURI.host || "").toLowerCase();
++      }
++    } catch (e) {}
++    const matchesDomainList = function (host, domains) {
++      if (!host) {
++        return false;
++      }
++      for (let i = 0; i < domains.length; i++) {
++        let domain = domains[i];
++        if (
++          host === domain ||
++          host.slice(-(domain.length + 1)) === "." + domain
++        ) {
++          return true;
++        }
++      }
++      return false;
++    };
+     let contentWin = win.wrappedJSObject || win;
+     if (this._injectedWindows.has(contentWin)) {
+       return;
+@@ -181,16 +196,26 @@ InternalUserscriptsService.prototype = {
+       // ignore
+     }
+ 
+-    try {
+-      Services.scriptloader.loadSubScript(
+-        "chrome://internaluserscripts/content/bundled-scripts/webauthn-microsoft-shim.user.js",
+-        contentWin,
+-      );
+-      if (contentWin.__internalUserscriptsWebAuthnMicrosoftShim) {
+-        logPolyfill("WebAuthn Microsoft unsupported shim", "bundled");
++    if (
++      isHttps &&
++      matchesDomainList(docHost, [
++        "microsoft.com",
++        "live.com",
++        "msauth.net",
++        "visualstudio.com",
++      ])
++    ) {
++      try {
++        Services.scriptloader.loadSubScript(
++          "chrome://internaluserscripts/content/bundled-scripts/webauthn-microsoft-shim.user.js",
++          contentWin,
++        );
++        if (contentWin.__internalUserscriptsWebAuthnMicrosoftShim) {
++          logPolyfill("WebAuthn Microsoft unsupported shim", "bundled");
++        }
++      } catch (e) {
++        // ignore
+       }
+-    } catch (e) {
+-      // ignore
+     }
+ 
+     try {

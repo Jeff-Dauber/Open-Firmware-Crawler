@@ -1,0 +1,22 @@
+--- a/platform/widget/cocoa/nsChildView.mm
++++ b/platform/widget/cocoa/nsChildView.mm
+@@ -2022,6 +2022,19 @@
+   CGContextSaveGState(aContext);
+   CGContextTranslateCTM(aContext, 0, size.height);
+   CGContextScaleCTM(aContext, 1, -1);
++  // OFC-Net WP-4A: Clip destination context to dirty aRegion rects in
++  // top-left pixel space (after the Y-flip above) so WindowServer does not
++  // blit the entire 7-9 MB backing surface on small dirty-rect updates.
++  if (!aRegion.IsEmpty()) {
++    AutoTArray<CGRect, 8> clipRects;
++    for (auto iter = aRegion.RectIter(); !iter.Done(); iter.Next()) {
++      const LayoutDeviceIntRect& r = iter.Get();
++      clipRects.AppendElement(CGRectMake(r.x, r.y, r.width, r.height));
++    }
++    if (!clipRects.IsEmpty()) {
++      CGContextClipToRects(aContext, clipRects.Elements(), clipRects.Length());
++    }
++  }
+   CGContextSetBlendMode(aContext, kCGBlendModeCopy);
+   CGContextDrawImage(aContext, CGRectMake(0, 0, size.width, size.height), image);
+   CGImageRelease(image);

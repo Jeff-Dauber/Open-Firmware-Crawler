@@ -1,0 +1,21 @@
+--- a/toolkit/jetpack/framescript/FrameScriptManager.jsm
++++ b/toolkit/jetpack/framescript/FrameScriptManager.jsm
+@@ -18,10 +18,13 @@ this.getNewLoaderID = () => {
+   return PATH + ":" + LOADER_ID++;
+ }
+ 
+-const frame_script = function(contentFrame, PATH) {
+-  let { registerContentFrame } = Components.utils.import(PATH + 'framescript/content.jsm', {});
+-  registerContentFrame(contentFrame);
+-}
+-globalMM.loadFrameScript("data:,(" + frame_script.toString() + ")(this, " + JSON.stringify(PATH) + ");", true);
++// Use a literal source string instead of Function.prototype.toString() so
++// discardSource / sourceless code never emits SyntaxError in data: frame scripts.
++const FRAME_SCRIPT_SRC =
++  "function(contentFrame, PATH) {" +
++  " let { registerContentFrame } = Components.utils.import(PATH + 'framescript/content.jsm', {});" +
++  " registerContentFrame(contentFrame);" +
++  "}";
++globalMM.loadFrameScript("data:,(" + FRAME_SCRIPT_SRC + ")(this, " + JSON.stringify(PATH) + ");", true);
+ 
+ this.EXPORTED_SYMBOLS = ['getNewLoaderID'];

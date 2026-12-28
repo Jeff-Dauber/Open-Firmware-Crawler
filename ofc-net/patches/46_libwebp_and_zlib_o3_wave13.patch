@@ -1,0 +1,33 @@
+diff --git a/media/libwebp/dsp/moz.build b/media/libwebp/dsp/moz.build
+index 0000000..0000000 100644
+--- a/media/libwebp/dsp/moz.build
++++ b/media/libwebp/dsp/moz.build
+@@ -20,6 +20,15 @@
+     'upsampling.c',
+     'yuv.c',
+ ]
++
++# OFC-Net WP-3N: Tune scalar WebP DSP kernels for PPC970MP (-O3/unroll).
++if CONFIG['CPU_ARCH'].startswith('ppc') and CONFIG['GNU_CC']:
++    for f in (
++        'alpha_processing.c', 'cost.c', 'dec.c', 'enc.c', 'filters.c',
++        'lossless.c', 'lossless_enc.c', 'rescaler.c', 'ssim.c',
++        'upsampling.c', 'yuv.c',
++    ):
++        SOURCES[f].flags += ['-O3', '-mtune=970', '-funroll-loops']
+ 
+ if CONFIG['CPU_ARCH'] == 'arm' and CONFIG['BUILD_ARM_NEON']:
+     SOURCES += [
+diff --git a/modules/zlib/src/moz.build b/modules/zlib/src/moz.build
+index 0000000..0000000 100644
+--- a/modules/zlib/src/moz.build
++++ b/modules/zlib/src/moz.build
+@@ -33,3 +33,8 @@
+     'uncompr.c',
+     'zutil.c',
+ ]
++
++# OFC-Net WP-3N: Tune hot zlib decode/checksum TUs for PPC970MP.
++if CONFIG['CPU_ARCH'].startswith('ppc') and CONFIG['GNU_CC']:
++    for f in ('inffast.c', 'inflate.c', 'adler32.c', 'crc32.c'):
++        SOURCES[f].flags += ['-O3', '-mtune=970', '-funroll-loops']

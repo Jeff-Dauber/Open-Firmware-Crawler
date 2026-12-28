@@ -1,0 +1,177 @@
+--- a/layout/style/CSSVariableValues.h
++++ b/layout/style/CSSVariableValues.h
+@@ -140,6 +140,26 @@
+    */
+   void CopyVariablesFrom(const CSSVariableValues& aOther);
+ 
++  static uint32_t VarFingerprint(const nsAString& aName,
++                                 const nsString& aValue,
++                                 nsCSSTokenSerializationType aFirstToken,
++                                 nsCSSTokenSerializationType aLastToken)
++  {
++    uint32_t h = static_cast<uint32_t>(aName.Length()) * 0x9e3779b1u;
++    h ^= static_cast<uint32_t>(aValue.Length()) * 0x85ebca6bu;
++    h ^= (static_cast<uint32_t>(aFirstToken) << 8) ^
++         static_cast<uint32_t>(aLastToken);
++    if (!aName.IsEmpty()) {
++      h ^= static_cast<uint32_t>(aName.First()) * 0xc2b2ae35u;
++      h ^= static_cast<uint32_t>(aName.Last()) << 16;
++    }
++    if (!aValue.IsEmpty()) {
++      h ^= static_cast<uint32_t>(aValue.First()) << 7;
++      h ^= static_cast<uint32_t>(aValue.Last()) << 23;
++    }
++    return h;
++  }
++
+   /**
+    * Map of variable names to IDs.  Variable IDs are indexes into
+    * mVariables.
+@@ -150,6 +170,12 @@
+    * Array of variables, indexed by variable ID.
+    */
+   nsTArray<Variable> mVariables;
++
++  /**
++   * Order-independent XOR fingerprint of all stored variables for O(1)
++   * operator== rejection on YouTube/Polymer custom-property sets.
++   */
++  uint32_t mHash;
+ };
+ 
+ } // namespace mozilla
+--- a/layout/style/CSSVariableValues.cpp
++++ b/layout/style/CSSVariableValues.cpp
+@@ -12,11 +12,13 @@
+ namespace mozilla {
+ 
+ CSSVariableValues::CSSVariableValues()
++  : mHash(0)
+ {
+   MOZ_COUNT_CTOR(CSSVariableValues);
+ }
+ 
+ CSSVariableValues::CSSVariableValues(const CSSVariableValues& aOther)
++  : mHash(0)
+ {
+   MOZ_COUNT_CTOR(CSSVariableValues);
+   CopyVariablesFrom(aOther);
+@@ -38,6 +40,7 @@
+ 
+   mVariableIDs.Clear();
+   mVariables.Clear();
++  mHash = 0;
+   CopyVariablesFrom(aOther);
+   return *this;
+ }
+@@ -50,21 +53,21 @@
+   }
+ 
+   size_t len = mVariables.Length();
+-  if (len != aOther.mVariables.Length()) {
++  if (len != aOther.mVariables.Length() || mHash != aOther.mHash) {
+     return false;
+   }
+ 
+   for (size_t thisIndex = 0; thisIndex < len; ++thisIndex) {
+     const Variable& thisVar = mVariables[thisIndex];
+     const Variable& sameIdxOther = aOther.mVariables[thisIndex];
+-    // Fast path: inherited CSSVariableValues almost always share insertion order,
+-    // avoiding expensive UTF-16 s_HashKey hashing on every comparison.
+-    if (thisVar.mVariableName.Length() == sameIdxOther.mVariableName.Length() &&
++    // Fast path: inherited CSSVariableValues almost always share insertion order.
++    // Compare cheap integer fields before calling UTF-16 Equals().
++    if (thisVar.mFirstToken == sameIdxOther.mFirstToken &&
++        thisVar.mLastToken == sameIdxOther.mLastToken &&
++        thisVar.mVariableName.Length() == sameIdxOther.mVariableName.Length() &&
++        thisVar.mValue.Length() == sameIdxOther.mValue.Length() &&
+         thisVar.mVariableName.Equals(sameIdxOther.mVariableName)) {
+-      if (thisVar.mFirstToken != sameIdxOther.mFirstToken ||
+-          thisVar.mLastToken != sameIdxOther.mLastToken ||
+-          thisVar.mValue.Length() != sameIdxOther.mValue.Length() ||
+-          !thisVar.mValue.Equals(sameIdxOther.mValue)) {
++      if (!thisVar.mValue.Equals(sameIdxOther.mValue)) {
+         return false;
+       }
+       continue;
+@@ -92,12 +95,8 @@
+   if (aCapacity > mVariables.Capacity()) {
+     mVariables.SetCapacity(aCapacity);
+   }
+-  // OFC-Net WP-4A: Also pre-size mVariableIDs hash table when empty to avoid
+-  // repeated PLDHashTable::ChangeTable rehashes on large inherited sets.
+-  if (mVariableIDs.Count() == 0 && aCapacity > 16) {
+-    nsDataHashtable<nsStringHashKey, size_t> sized(static_cast<uint32_t>(aCapacity));
+-    mVariableIDs.SwapElements(sized);
+-  }
++  // OFC-Net Wave 13: Avoid allocating & tearing down a temporary PLDHashTable
++  // inside Reserve() (~PLDHashTable showed 1.6% of YouTube th[0]).
+ }
+ 
+ size_t
+@@ -151,10 +150,16 @@
+   if (mVariableIDs.Count() != prevCount) {
+     id = mVariables.Length();
+     mVariables.AppendElement(Variable(aName, aValue, aFirstToken, aLastToken));
++    mHash ^= VarFingerprint(aName, aValue, aFirstToken, aLastToken);
+   } else {
+-    mVariables[id].mValue = aValue;
+-    mVariables[id].mFirstToken = aFirstToken;
+-    mVariables[id].mLastToken = aLastToken;
++    Variable& var = mVariables[id];
++    mHash ^= VarFingerprint(var.mVariableName, var.mValue,
++                            var.mFirstToken, var.mLastToken);
++    var.mValue = aValue;
++    var.mFirstToken = aFirstToken;
++    var.mLastToken = aLastToken;
++    mHash ^= VarFingerprint(var.mVariableName, var.mValue,
++                            var.mFirstToken, var.mLastToken);
+   }
+ }
+ 
+@@ -168,8 +173,12 @@
+ 
+   mVariables.RemoveElementAt(id);
+   mVariableIDs.Clear();
++  mHash = 0;
+   for (size_t i = 0, n = mVariables.Length(); i < n; i++) {
+-    mVariableIDs.Put(mVariables[i].mVariableName, i);
++    const Variable& var = mVariables[i];
++    mVariableIDs.Put(var.mVariableName, i);
++    mHash ^= VarFingerprint(var.mVariableName, var.mValue,
++                            var.mFirstToken, var.mLastToken);
+   }
+ }
+ 
+@@ -177,14 +186,24 @@
+ CSSVariableValues::CopyVariablesFrom(const CSSVariableValues& aOther)
+ {
+   size_t n = aOther.mVariables.Length();
+-  if (n > 0) {
+-    Reserve(mVariables.Length() + n);
+-  }
++  if (n == 0) {
++    return;
++  }
++  // OFC-Net Wave 13: Fast path for copy ctor / operator= (mVariables empty).
++  // Shares refcounted nsString buffers (0 mallocs, 0 UTF-16 memcpys) and avoids
++  // calling Put() / GetOrInsert() N times on inherited YouTube --yt-* sets.
++  if (mVariables.IsEmpty()) {
++    mVariables = aOther.mVariables;
++    mHash = aOther.mHash;
++    for (size_t i = 0; i < n; i++) {
++      mVariableIDs.Put(mVariables[i].mVariableName, i);
++    }
++    return;
++  }
++  Reserve(mVariables.Length() + n);
+   for (size_t i = 0; i < n; i++) {
+-    Put(aOther.mVariables[i].mVariableName,
+-        aOther.mVariables[i].mValue,
+-        aOther.mVariables[i].mFirstToken,
+-        aOther.mVariables[i].mLastToken);
++    const Variable& var = aOther.mVariables[i];
++    Put(var.mVariableName, var.mValue, var.mFirstToken, var.mLastToken);
+   }
+ }
+ 

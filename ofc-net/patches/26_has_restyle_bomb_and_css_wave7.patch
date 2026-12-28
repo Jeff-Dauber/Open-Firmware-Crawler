@@ -1,0 +1,215 @@
+--- a/layout/base/RestyleManager.cpp
++++ b/layout/base/RestyleManager.cpp
+@@ -9,6 +9,7 @@
+  */
+ 
+ #include "mozilla/RestyleManager.h"
++#include "mozilla/Preferences.h"
+ 
+ #include <algorithm> // For std::max
+ #include "mozilla/EffectSet.h"
+@@ -379,6 +380,12 @@
+ bool
+ RestyleManager::RestyleForHasPseudoClassChange(nsINode* aNode)
+ {
++  // OFC-Net WP-4H: Allow instant A/B toggle via layout.css.has-selector.enabled.
++  if (!Preferences::GetBool("layout.css.has-selector.enabled", true)) {
++    return false;
++  }
++  // Stop at the NEAREST :has()-dependent anchor instead of escalating every
++  // attribute change / appendChild() all the way to <html>/<body>.
+   Element* affectedRoot = nullptr;
+   for (nsINode* node = aNode; node; node = node->GetParentNode()) {
+     if (!node->GetProperty(nsGkAtoms::hasSelectorDependency)) {
+@@ -389,9 +396,19 @@
+     } else if (ShadowRoot* shadow = ShadowRoot::FromNode(node)) {
+       affectedRoot = shadow->GetHost();
+     }
++    if (affectedRoot) {
++      break;
++    }
+   }
+ 
+   if (!affectedRoot) {
++    return false;
++  }
++
++  // Avoid posting redundant full-document eRestyle_Subtree on root/body.
++  nsIDocument* doc = affectedRoot->GetUncomposedDoc();
++  if (doc && (affectedRoot == doc->GetRootElement() ||
++              affectedRoot->IsHTMLElement(nsGkAtoms::body))) {
+     return false;
+   }
+ 
+--- a/layout/style/nsCSSParser.cpp
++++ b/layout/style/nsCSSParser.cpp
+@@ -7598,6 +7598,10 @@
+     nsCSSPseudoClasses::HasSingleSelectorArg(aType);
+ 
+   if (aType == CSSPseudoClassType::has) {
++    // OFC-Net WP-4H: Gate :has() parsing behind layout.css.has-selector.enabled.
++    if (!Preferences::GetBool("layout.css.has-selector.enabled", true)) {
++      return eSelectorParsingStatus_Error;
++    }
+     // :has() takes an unforgiving <relative-selector-list>, cannot be nested,
+     // and cannot contain pseudo-elements.
+     if (aFlags & SelectorParsingFlags::eInsideHas) {
+--- a/modules/libpref/init/all.js
++++ b/modules/libpref/init/all.js
+@@ -2491,6 +2491,9 @@
+ 
+ // Is support for CSS initial-letter property enabled?
+ pref("layout.css.initial-letter.enabled", false);
++
++// OFC-Net WP-4H: Toggle :has() relative selector parsing & invalidation.
++pref("layout.css.has-selector.enabled", true);
+ 
+ // Is support for mix-blend-mode enabled?
+ pref("layout.css.mix-blend-mode.enabled", true);
+--- a/layout/style/nsCSSRuleProcessor.cpp
++++ b/layout/style/nsCSSRuleProcessor.cpp
+@@ -150,7 +150,7 @@
+ nsCSSRuleProcessor::RulesMatching(ElementRuleProcessorData *aData)
+ {
+   if (RuleProcessorGroup* group = GetGroup(aData->mPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       processor->RulesMatching(aData);
+     }
+   }
+@@ -160,7 +160,7 @@
+ nsCSSRuleProcessor::RulesMatching(PseudoElementRuleProcessorData* aData)
+ {
+   if (RuleProcessorGroup* group = GetGroup(aData->mPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       processor->RulesMatching(aData);
+     }
+   }
+@@ -170,7 +170,7 @@
+ nsCSSRuleProcessor::RulesMatching(AnonBoxRuleProcessorData* aData)
+ {
+   if (RuleProcessorGroup* group = GetGroup(aData->mPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       processor->RulesMatching(aData);
+     }
+   }
+@@ -180,7 +180,7 @@
+ nsCSSRuleProcessor::RulesMatching(XULTreeRuleProcessorData* aData)
+ {
+   if (RuleProcessorGroup* group = GetGroup(aData->mPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       processor->RulesMatching(aData);
+     }
+   }
+@@ -198,7 +198,7 @@
+ 
+   nsRestyleHint hint = nsRestyleHint(0);
+   if (RuleProcessorGroup* group = GetGroup(aData->mPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       CascadeLayerRuleProcessor* layerProcessor =
+         static_cast<CascadeLayerRuleProcessor*>(processor.get());
+       layerProcessor->HasStateDependentStyle(
+@@ -230,7 +230,7 @@
+ nsCSSRuleProcessor::HasDocumentStateDependentStyle(StateRuleProcessorData* aData)
+ {
+   if (RuleProcessorGroup* group = GetGroup(aData->mPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       if (processor->HasDocumentStateDependentStyle(aData)) {
+         return true;
+       }
+@@ -247,7 +247,7 @@
+ {
+   AttributeEnumData data(aData, aRestyleHintDataResult);
+   if (RuleProcessorGroup* group = GetGroup(aData->mPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       CascadeLayerRuleProcessor* layerProcessor =
+         static_cast<CascadeLayerRuleProcessor*>(processor.get());
+       layerProcessor->HasAttributeDependentStyle(
+@@ -355,7 +355,7 @@
+                               nsTArray<nsFontFaceRuleContainer>& aArray)
+ {
+   if (RuleProcessorGroup* group = GetGroup(aPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       CascadeLayerRuleProcessor* layerProcessor =
+         static_cast<CascadeLayerRuleProcessor*>(processor.get());
+       if (!layerProcessor->AppendFontFaceRules(aPresContext, aArray)) {
+@@ -374,7 +374,7 @@
+   nsCSSKeyframesRule* rule = nullptr;
+ 
+   if (RuleProcessorGroup* group = GetGroup(aPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       CascadeLayerRuleProcessor* layerProcessor =
+         static_cast<CascadeLayerRuleProcessor*>(processor.get());
+       if (nsCSSKeyframesRule* newRule =
+@@ -393,7 +393,7 @@
+ {
+   nsCSSCounterStyleRule* rule = nullptr;
+   if (RuleProcessorGroup* group = GetGroup(aPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       CascadeLayerRuleProcessor* layerProcessor =
+         static_cast<CascadeLayerRuleProcessor*>(processor.get());
+       if (nsCSSCounterStyleRule* newRule =
+@@ -412,7 +412,7 @@
+                               nsTArray<nsCSSPageRule*>& aArray)
+ {
+   if (RuleProcessorGroup* group = GetGroup(aPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       CascadeLayerRuleProcessor* layerProcessor =
+         static_cast<CascadeLayerRuleProcessor*>(processor.get());
+       if (!layerProcessor->AppendPageRules(aPresContext, aArray)) {
+@@ -430,7 +430,7 @@
+                               nsTArray<nsCSSFontFeatureValuesRule*>& aArray)
+ {
+   if (RuleProcessorGroup* group = GetGroup(aPresContext)) {
+-    for (nsCOMPtr<nsIStyleRuleProcessor> processor : group->mItems) {
++    for (const nsCOMPtr<nsIStyleRuleProcessor>& processor : group->mItems) {
+       CascadeLayerRuleProcessor* layerProcessor =
+         static_cast<CascadeLayerRuleProcessor*>(processor.get());
+       if (!layerProcessor->AppendFontFeatureValuesRules(aPresContext, aArray)) {
+--- a/layout/style/nsCSSRuleUtils.cpp
++++ b/layout/style/nsCSSRuleUtils.cpp
+@@ -1497,7 +1497,7 @@
+       // left most selector because ancestors of the host are not in
+       // the selector match list.
+       ShadowRoot* shadowRoot =
+-        content ? ShadowRoot::FromNode(content) : nullptr;
++        (content && prevElement->IsInShadowTree()) ? ShadowRoot::FromNode(content) : nullptr;
+       if (shadowRoot && !selector->mNext && !crossedShadowRootBoundary) {
+         content = shadowRoot->GetHost();
+         crossedShadowRootBoundary = true;
+@@ -1786,6 +1786,16 @@
+       // every following subtree and let the full selector enforce the exact
+       // leading relationship to the anchor.
+       case char16_t('+'):
++        // OFC-Net WP-4H: For simple :has(+ compound) with no deeper
++        // combinator, check only the single immediate next element sibling.
++        if (leftmost == relative->mSelectors) {
++          Element* nextSib = aAnchor->GetNextElementSibling();
++          if (nextSib && matchesCandidate(nextSib, relative, aTreeMatchContext)) {
++            return true;
++          }
++          break;
++        }
++        [[fallthrough]];
+       case char16_t('~'):
+         for (Element* sibling = aAnchor->GetNextElementSibling();
+              sibling;
+@@ -1864,6 +1874,8 @@
+       cur = cur->GetParentElementCrossingShadowRoot();
+     } while (cur);
+ 
++    // OFC-Net WP-4H: Pre-size mHashes to avoid EnsureCapacity churn.
++    mAncestorFilter.mHashes.SetCapacity(ancestors.Length() * 4);
+     // Now push them in reverse order.
+     for (uint32_t i = ancestors.Length(); i-- != 0;) {
+       mAncestorFilter.PushAncestor(ancestors[i]);

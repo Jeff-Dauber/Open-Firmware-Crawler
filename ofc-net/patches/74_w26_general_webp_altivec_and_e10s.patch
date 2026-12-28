@@ -1,0 +1,3336 @@
+--- a/basilisk/app/profile/basilisk.js
++++ b/basilisk/app/profile/basilisk.js
+@@ -1146,7 +1146,7 @@ pref("full-screen-api.enabled", true);
+ // Startup Crash Tracking
+ // number of startup crashes that can occur before starting into safe mode automatically
+ // (this pref has no effect if more than 6 hours have passed since the last crash)
+-pref("toolkit.startup.max_resumed_crashes", 3);
++pref("toolkit.startup.max_resumed_crashes", -1);
+ 
+ // Completely disable pdf.js as an option to preview pdfs within firefox.
+ // Note: if this is not disabled it does not necessarily mean pdf.js is the pdf
+@@ -1413,3 +1413,10 @@ pref("browser.urlbar.suggest.openpage", false);
+ pref("browser.urlbar.delay", 80);
+ pref("media.webm.enabled", false);
+ pref("media.mediasource.webm.enabled", false);
++
++// OFC-Net W26: General media preload cap, WebComponents enabled, PPC WebGL off,
++// and consistent cross-origin UA for googlevideo.com matching youtube.com override.
++pref("media.preload.auto", 2); // PRELOAD_ATTR_METADATA
++pref("dom.webcomponents.enabled", true);
++pref("webgl.disabled", true);
++pref("general.useragent.override.googlevideo.com", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:102.0) Gecko/20100101 Firefox/102.0");
+--- a/basilisk/internaluserscripts/components/internaluserscripts.js
++++ b/basilisk/internaluserscripts/components/internaluserscripts.js
+@@ -73,7 +73,8 @@ const AUTO_FRAME_SCRIPT_URI =
+     '    }' +
+     '  }catch(e){}' +
+     '  var domCount=0;try{domCount=doc.getElementsByTagName("*").length;}catch(e){}' +
+-    '  return {url:String(doc.location&&doc.location.href||""),title:String(doc.title||"").slice(0,120),readyState:String(doc.readyState||""),domNodes:domCount,scrollY:Math.round(doc.defaultView?doc.defaultView.scrollY||0:0),videos:videos,audios:audios,images:imgStats};' +
++    '  var vpShield=null;try{var wv0=doc.defaultView;var ww0=(wv0&&wv0.wrappedJSObject)||wv0;if(ww0&&ww0.__ofcViewportShield){vpShield=JSON.parse(JSON.stringify(ww0.__ofcViewportShield));}}catch(e){vpShield=null;}' +
++    '  return {url:String(doc.location&&doc.location.href||""),title:String(doc.title||"").slice(0,120),readyState:String(doc.readyState||""),domNodes:domCount,scrollY:Math.round(doc.defaultView?doc.defaultView.scrollY||0:0),videos:videos,audios:audios,images:imgStats,viewportShield:vpShield};' +
+     '}' +
+     'function waitHover(doc,el,t0,cb){' +
+     '  var tries=0; function check(){' +
+@@ -150,6 +151,20 @@ const AUTO_FRAME_SCRIPT_URI =
+     '      var res=wobj.eval(String(d.code||"null"));' +
+     '      var safe=null;try{safe=JSON.parse(JSON.stringify(res));}catch(e){safe=String(res);}' +
+     '      reply(true,{value:safe},null);' +
++    '    }else if(action==="pending_requests"){' +
++    '      var reqs=[];' +
++    '      try{' +
++    '        var ds=docShell;' +
++    '        var lg=ds&&ds.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsILoadGroup);' +
++    '        if(lg&&lg.requests){' +
++    '          var en=lg.requests;' +
++    '          while(en.hasMoreElements()&&reqs.length<40){' +
++    '            var rq=en.getNext().QueryInterface(Ci.nsIRequest);' +
++    '            reqs.push({name:String(rq.name||"").slice(0,220),status:rq.status,pending:!!rq.isPending()});' +
++    '          }' +
++    '        }' +
++    '      }catch(e){}' +
++    '      reply(true,{url:String(doc.location&&doc.location.href||""),readyState:String(doc.readyState||""),count:reqs.length,requests:reqs},null);' +
+     '    }else if(action==="scroll_to"){' +
+     '      win.scrollTo(0,parseInt(d.y||0,10)||0);' +
+     '      reply(true,{scrollY:win.scrollY||0},null);' +
+@@ -631,21 +646,6 @@ InternalUserscriptsService.prototype = {
+             return;
+           } catch (er) {}
+         }
+-      } else if (host === "media.cnn.com" && fullPath.indexOf("ofc_ds=1") < 0) {
+-        let wm = /([?&]w=)(\d+)/i.exec(fullPath);
+-        if (wm && parseInt(wm[2], 10) > 640 && typeof httpChannel.redirectTo === "function") {
+-          try {
+-            let newPath = fullPath.replace(/([?&]w=)\d+/i, function (_, p) { return p + "640"; });
+-            if (/[?&]q=\d+/i.test(newPath)) {
+-              newPath = newPath.replace(/([?&]q=)\d+/i, function (_, p) { return p + "70"; });
+-            }
+-            newPath += (newPath.indexOf("?") >= 0 ? "&" : "?") + "ofc_ds=1";
+-            httpChannel.redirectTo(Services.io.newURI("https://media.cnn.com" + newPath, null, null));
+-            this._mediaStats.cnnImgDownscaled++;
+-            this._recordMediaEvent("DOWNSCALE_CNN", host, "w=" + wm[2] + "->640");
+-            return;
+-          } catch (er2) {}
+-        }
+       }
+ 
+       if (blockReason) {
+@@ -708,6 +708,8 @@ InternalUserscriptsService.prototype = {
+       this._updateObserverState();
+     } else if (topic === "http-on-modify-request") {
+       this._handleHttpRequest(subject);
++    } else if (topic === "http-on-examine-response") {
++      this._handleHttpResponse(subject);
+     } else if (topic === "document-element-inserted") {
+       let win = subject && subject.defaultView;
+       if (!win) {
+@@ -719,34 +721,118 @@ InternalUserscriptsService.prototype = {
+     }
+   },
+ 
+-  _loadInternalScript: function (filename, contentWin) {
++  _emitChildConsole: function (msg, isError) {
++    let text = String(msg || "").slice(0, 320);
++    if (!text) return;
++    if (isError) {
++      try { Cu.reportError(text); } catch (er0) {}
++    }
++    try { dump(text + "\n"); } catch (ed) {}
++    try {
++      if (Services.appinfo.processType === Ci.nsIXULRuntime.PROCESS_TYPE_CONTENT && Services.cpmm) {
++        Services.cpmm.sendAsyncMessage("OFCAuto:ChildConsole", { msg: text });
++      } else {
++        this._recordConsole(text);
++      }
++    } catch (ec) {
++      try { this._recordConsole(text); } catch (er1) {}
++    }
++  },
++
++  _loadInternalScript: function (filename, win) {
++    // OFC-Net W26: Load directly into page compartment (matches the 13 working polyfills;
++    // CSP-immune via loadSubScript) instead of Cu.Sandbox.
++    let contentWin = (win && win.wrappedJSObject) || win;
++    let doc = null;
++    let hasHead = false;
++    let pathname = "";
++    try {
++      doc = (win && win.document) || (contentWin && contentWin.document) || null;
++      hasHead = !!(doc && doc.head);
++      pathname = String((contentWin && contentWin.location && contentWin.location.pathname) || "");
++    } catch (em) {}
++    let extra = "";
++    if (filename === "youtube-video-first.user.js") {
++      extra = " isWatchPage=" + /^\/watch\b/.test(pathname);
++    }
++    let lastErr = null;
++    let uris = [
++      "chrome://internaluserscripts/content/bundled-scripts/" + filename,
++    ];
+     try {
+       let greFile = Services.dirsvc.get("GreD", Ci.nsIFile);
+       greFile.append("browser");
+       greFile.append("internal-userscripts");
+       greFile.append(filename);
+       if (greFile.exists()) {
+-        Services.scriptloader.loadSubScript(Services.io.newFileURI(greFile).spec, contentWin);
++        uris.push(Services.io.newFileURI(greFile).spec);
++      }
++    } catch (eg) {}
++    for (let i = 0; i < uris.length; i++) {
++      try {
++        Services.scriptloader.loadSubScript(uris[i], contentWin);
++        this._emitChildConsole(
++          "[OFC-USERSCRIPT-OK] " + filename + " src=" + (i === 0 ? "chrome" : "gre") +
++          " hasHead=" + hasHead + extra,
++          false
++        );
+         return true;
++      } catch (e) {
++        lastErr = e;
++        // Only fall back to the GreD file URI when the chrome URI itself could not be opened/found;
++        // otherwise a JS runtime error after setting an install guard would be masked on retry.
++        let es = String(e || "");
++        let isLoadErr =
++          (e && (e.result === Cr.NS_ERROR_FILE_NOT_FOUND ||
++                 e.result === Cr.NS_ERROR_MALFORMED_URI ||
++                 e.result === Cr.NS_ERROR_FACTORY_NOT_REGISTERED)) ||
++          /Error opening input stream|NS_ERROR_FILE_NOT_FOUND|Component returned failure code.*loadSubScript/i.test(es);
++        if (!isLoadErr) {
++          break;
++        }
+       }
+-    } catch (e) {}
+-    try {
+-      Services.scriptloader.loadSubScript(
+-        "chrome://internaluserscripts/content/bundled-scripts/" + filename,
+-        contentWin
++    }
++    if (lastErr) {
++      this._emitChildConsole(
++        "[OFC-USERSCRIPT-ERR] load(" + filename + ") hasHead=" + hasHead + extra + ": " + lastErr,
++        true
+       );
+-      return true;
+-    } catch (e) {}
++    }
+     return false;
+   },
+ 
++  _handleHttpResponse: function (subject) {
++    // Allow loopback http://127.0.0.1:4255 in CSP media-src / connect-src so
++    // transparent in-page direct streaming works inside strict-CSP watch pages.
++    try {
++      let ch = subject.QueryInterface(Ci.nsIHttpChannel);
++      let uri = ch && ch.URI;
++      if (!uri || !(uri.schemeIs("http") || uri.schemeIs("https"))) return;
++      if (!(ch.loadFlags & Ci.nsIChannel.LOAD_DOCUMENT_URI)) return;
++      let csp = "";
++      try { csp = ch.getResponseHeader("Content-Security-Policy"); } catch (eh) { return; }
++      if (!csp || csp.indexOf("127.0.0.1:4255") >= 0) return;
++      let next = csp;
++      let origin = "http://127.0.0.1:4255";
++      if (/(?:^|;)\s*media-src\s+/i.test(next)) {
++        next = next.replace(/(media-src\s+)/i, "$1" + origin + " ");
++      }
++      if (/(?:^|;)\s*connect-src\s+/i.test(next)) {
++        next = next.replace(/(connect-src\s+)/i, "$1" + origin + " ");
++      }
++      if (next !== csp) {
++        ch.setResponseHeader("Content-Security-Policy", next, false);
++      }
++    } catch (e) {}
++  },
++
+   _handleVidPlayParentMsg: function (message) {
+     try {
+       let data = message.data || {};
+       let reqId = String(data.id || "");
+       let target = String(data.target || "");
+       let replyMM = message.target;
+-      if (!/^http:\/\/127\.0\.0\.1:4255\/play\?/.test(target)) {
++      if (!/^http:\/\/127\.0\.0\.1:4255\/(?:play|prepare|status)(?:\?|$)/.test(target)) {
+         if (replyMM) {
+           replyMM.sendAsyncMessage("OFCVidPlay:Reply", {
+             id: reqId, status: 400, ok: false, body: '{"error":"invalid_target"}'
+@@ -988,6 +1074,48 @@ InternalUserscriptsService.prototype = {
+         this._sendHttpJson(transport, "200 OK", { ok: true, navigated: url });
+         return;
+       }
++      if (path === "/quit" && method === "POST") {
++        this._sendHttpJson(transport, "200 OK", { ok: true, quitting: true });
++        try {
++          let qt = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
++          this._quitTimer = qt;
++          qt.initWithCallback(
++            { notify: function () {
++                try { Services.startup.quit(Ci.nsIAppStartup.eForceQuit); } catch (eq) {}
++              }
++            },
++            50,
++            Ci.nsITimer.TYPE_ONE_SHOT
++          );
++        } catch (eq0) {}
++        return;
++      }
++      if (path === "/pending_requests") {
++        let win = this._getMainWin();
++        if (!win || !win.gBrowser || !win.gBrowser.selectedBrowser) {
++          this._sendHttpJson(transport, "503 Service Unavailable", { ok: false, error: "no_active_tab" });
++          return;
++        }
++        let browser = win.gBrowser.selectedBrowser;
++        let reqId = "auto-" + (++this._autoSeq);
++        let timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
++        let settled = false;
++        let finish = function (statusLine, obj) {
++          if (settled) return;
++          settled = true;
++          try { timer.cancel(); } catch (et) {}
++          self._autoPending.delete(reqId);
++          self._sendHttpJson(transport, statusLine, obj);
++        };
++        this._autoPending.set(reqId, finish);
++        timer.initWithCallback(
++          { notify: function () { finish("504 Gateway Timeout", { ok: false, error: "pending_requests_timeout" }); } },
++          8000,
++          Ci.nsITimer.TYPE_ONE_SHOT
++        );
++        browser.messageManager.sendAsyncMessage("OFCAuto:Cmd", { id: reqId, action: "pending_requests" });
++        return;
++      }
+       if (path === "/tab_cmd" && method === "POST") {
+         let payload = JSON.parse(body || "{}");
+         let win = this._getMainWin();
+@@ -1134,11 +1262,26 @@ InternalUserscriptsService.prototype = {
+       Services.obs.addObserver(this, "http-on-modify-request", false);
+       this._observingRequests = true;
+     }
++    try {
++      if (!this._observingResponses) {
++        Services.obs.addObserver(this, "http-on-examine-response", false);
++        this._observingResponses = true;
++      }
++    } catch (e) {}
+     this._updateObserverState();
+     try {
+       if (Services.ppmm && !this._processScriptLoaded) {
+         this._vidPlayListener = (msg) => this._handleVidPlayParentMsg(msg);
+         Services.ppmm.addMessageListener("OFCVidPlay:Open", this._vidPlayListener);
++        this._childConsoleListener = (msg) => {
++          try {
++            let d = msg && msg.data;
++            if (d && d.msg) {
++              this._recordConsole(String(d.msg));
++            }
++          } catch (ec) {}
++        };
++        Services.ppmm.addMessageListener("OFCAuto:ChildConsole", this._childConsoleListener);
+         Services.ppmm.loadProcessScript(PROCESS_SCRIPT_URI, true);
+         this._processScriptLoaded = true;
+       }
+@@ -1160,6 +1303,10 @@ InternalUserscriptsService.prototype = {
+         Services.obs.removeObserver(this, "http-on-modify-request");
+         this._observingRequests = false;
+       }
++      if (this._observingResponses) {
++        Services.obs.removeObserver(this, "http-on-examine-response");
++        this._observingResponses = false;
++      }
+     } catch (e) {}
+     try {
+       Services.obs.removeObserver(this, "document-element-inserted");
+@@ -1176,6 +1323,10 @@ InternalUserscriptsService.prototype = {
+           Services.ppmm.removeMessageListener("OFCVidPlay:Open", this._vidPlayListener);
+           this._vidPlayListener = null;
+         }
++        if (this._childConsoleListener) {
++          Services.ppmm.removeMessageListener("OFCAuto:ChildConsole", this._childConsoleListener);
++          this._childConsoleListener = null;
++        }
+         Services.ppmm.removeDelayedProcessScript(PROCESS_SCRIPT_URI);
+       }
+     } catch (e) {}
+@@ -1265,11 +1416,17 @@ InternalUserscriptsService.prototype = {
+       }
+       return false;
+     };
++    let docObj = null;
++    try { docObj = win.document; } catch (e) {}
+     let contentWin = win.wrappedJSObject || win;
+-    if (this._injectedWindows.has(contentWin)) {
++    // OFC-Net W26.2: Deduplicate on the per-navigation Document (NOT the reused
++    // outer Window proxy!), otherwise every navigation after the 1st page in an
++    // e10s tab silently skips ALL 13 polyfills + Viewport-First + Video-First!
++    let dedupKey = docObj || contentWin;
++    if (this._injectedWindows.has(dedupKey)) {
+       return;
+     }
+-    this._injectedWindows.add(contentWin);
++    this._injectedWindows.add(dedupKey);
+     let isTopWindow = true;
+     try {
+       isTopWindow = win === win.top;
+@@ -1466,8 +1623,8 @@ InternalUserscriptsService.prototype = {
+       // ignore
+     }
+ 
+-    // OFC-Net Wave 18+: viewport-first rendering, IO rootMargin clamp,
+-    // below-the-fold defer, CNN static zone folding, and no-op shield stubs.
++    // OFC-Net W26 v2.0: site-agnostic viewport-first rendering, IO rootMargin clamp,
++    // off-screen img/picture/iframe deferral, heavy-doc block folding, and safe CMP stubs.
+     if (isTopWindow && docURI && (isHttps || docURI.schemeIs("http"))) {
+       let vfEnabled = true;
+       try {
+@@ -1541,10 +1698,16 @@ InternalUserscriptsService.prototype = {
+                 maxW = 640;
+               }
+               let target = "";
+-              if (typeof payload.v === "string" && /^[A-Za-z0-9_-]{11}$/.test(payload.v)) {
+-                target = "http://127.0.0.1:4255/play?v=" + encodeURIComponent(payload.v) + "&max_width=" + maxW;
++              let act = String(payload.action || "play").toLowerCase();
++              if (act !== "play" && act !== "prepare" && act !== "status") {
++                act = "play";
++              }
++              if (act === "status") {
++                target = "http://127.0.0.1:4255/status";
++              } else if (typeof payload.v === "string" && /^[A-Za-z0-9_-]{11}$/.test(payload.v)) {
++                target = "http://127.0.0.1:4255/" + act + "?v=" + encodeURIComponent(payload.v) + "&max_width=" + maxW;
+               } else if (typeof payload.url === "string" && /^https?:\/\//i.test(payload.url)) {
+-                target = "http://127.0.0.1:4255/play?url=" + encodeURIComponent(payload.url) + "&max_width=" + maxW;
++                target = "http://127.0.0.1:4255/" + act + "?url=" + encodeURIComponent(payload.url) + "&max_width=" + maxW;
+               } else {
+                 reply(400, false, '{"error":"invalid_target"}');
+                 return;
+--- a/basilisk/internaluserscripts/bundled-scripts/viewport-first-shield.user.js
++++ b/basilisk/internaluserscripts/bundled-scripts/viewport-first-shield.user.js
+@@ -1,10 +1,12 @@
+ // ==UserScript==
+ // @name         OFC-Net Viewport-First & Shield Stubs
+-// @description  Wave 19+ built-in viewport-first rendering, t=0s pre-parse CSS
+-//               zone folding, beforescriptexecute bloat deferral, IO rootMargin
+-//               clamp, below-the-fold image/iframe defer, and safe no-op stubs
+-//               for aborted ad/paywall/CMP scripts.
+-// @version      1.2.0
++// @description  W26 v2.0 site-agnostic viewport-first engine: universal
++//               IntersectionObserver rootMargin clamp, off-screen img/picture/
++//               iframe lazy deferral beyond 1.5x viewport height, heavy-doc
++//               (>1500 nodes) top-level section/article folding beyond 2.5x
++//               viewport height with automatic scroll unfold, and safe no-op
++//               CMP/ad globals only when absent.
++// @version      2.1.0
+ // ==/UserScript==
+ 
+ (function () {
+@@ -19,25 +21,21 @@
+     host = String((window.location && window.location.hostname) || "").toLowerCase();
+   } catch (e) {}
+ 
+-  var isCnn = host === "cnn.com" || host.slice(-8) === ".cnn.com";
+-  var isYoutube = host === "youtube.com" || host.slice(-12) === ".youtube.com";
+-  var isReddit = host === "reddit.com" || host.slice(-11) === ".reddit.com";
+-  var pathname = "";
+-  try {
+-    pathname = String((window.location && window.location.pathname) || "").toLowerCase();
+-  } catch (e) {}
+-  var isCnnVideoPage = isCnn && pathname.indexOf("/videos/") === 0;
+-
+-  var PREPARSE_ZONE_SELECTOR =
+-    '[data-component-name="scope"] > [data-editable="items"] > [data-analytics-collection="zone"]:nth-child(n+5):not([data-ofc-unfolded="1"])';
++  var HEAVY_DOC_NODE_THRESHOLD = 1500;
++  var IMG_DEFER_FACTOR = 1.5;
++  var BLOCK_FOLD_FACTOR = 2.5;
++  var RESTORE_MARGIN_PX = 700;
++  var IO_MAX_PX = 300;
++  var IO_CLAMP_PX = 200;
++  var IO_MAX_PCT = 20;
++  var IO_CLAMP_PCT = 15;
++  var MAX_HERO_IMGS = 12;
+ 
+   var stats = {
++    version: "2.1.0",
+     host: host,
+-    preparseStyleInjected: false,
+-    scriptsBlocked: 0,
+-    scriptsDeferred: 0,
+-    scriptsReplayed: 0,
+-    dclCallbacksReplayed: 0,
++    heavyDoc: false,
++    domNodes: 0,
+     ioClamped: 0,
+     imgsKept: 0,
+     imgsDeferred: 0,
+@@ -46,52 +44,86 @@
+     sourcesRestored: 0,
+     iframesDeferred: 0,
+     iframesRestored: 0,
+-    zonesFolded: 0,
+-    zonesUnfolded: 0,
+-    overflowUnlocks: 0,
++    videosPaused: 0,
++    autoplayBlocked: 0,
++    blocksFolded: 0,
++    blocksUnfolded: 0,
+     passes: 0
+   };
+   window.__ofcViewportShield = stats;
+ 
+   // -------------------------------------------------------------------------
+-  // 0. Wave 19: t=0s pre-parse CSS zone folding (CNN only)
+-  //    Injected synchronously at document-element-inserted BEFORE <body> parses
+-  //    so deep below-the-fold zones never trigger initial style/frame work!
++  // 0. General transient-gesture autoplay guard (100% site-agnostic).
++  //    Keeps UXP media.autoplay.enabled=true so async MSE/SABR play() works
++  //    after a real user click (15s grace window) or on dedicated single-video
++  //    watch routes, while stopping landing-page autoplay floods (e.g. CNN's
++  //    104 concurrent streams).
+   // -------------------------------------------------------------------------
+-  if (isCnn && !isCnnVideoPage && document && document.createElement) {
++  var lastGestureTs = 0;
++  var GESTURE_GRACE_MS = 15000;
++  var isLoopback = (host === "127.0.0.1" || host === "localhost" || host === "::1");
++  function markGesture() { lastGestureTs = Date.now(); }
++  try {
++    var gEvents = ["mousedown", "mouseup", "click", "pointerdown", "keydown", "touchstart"];
++    for (var ge = 0; ge < gEvents.length; ge++) {
++      document.addEventListener(gEvents[ge], markGesture, true);
++    }
++  } catch (e) {}
++
++  function isDedicatedWatchRoute() {
+     try {
+-      if (!document.getElementById("ofc-preparse-fold")) {
+-        var pfStyle = document.createElement("style");
+-        pfStyle.id = "ofc-preparse-fold";
+-        pfStyle.textContent =
+-          '[data-component-name="scope"] > [data-editable="items"] > [data-analytics-collection="zone"]:nth-child(n+5):not([data-ofc-unfolded="1"]) { display: none !important; }\n' +
+-          '.ad-slot, .ad-slot-header, .ad-slot-rail, .product-zone__ads, .zone__ads, .ad-feedback-link { display: none !important; }\n' +
+-          '.lazy-load__item--loading, .skeleton, [class*="skeleton"] { animation: none !important; transition: none !important; }\n';
+-        var pfTarget = document.head || document.documentElement;
+-        if (pfTarget && pfTarget.appendChild) {
+-          pfTarget.appendChild(pfStyle);
+-          stats.preparseStyleInjected = true;
+-        }
++      var p = String((window.location && window.location.pathname) || "");
++      return /^\/(watch|embed|shorts|live)\b/i.test(p);
++    } catch (e) {
++      return false;
++    }
++  }
++
++  function countPlayingVideos() {
++    var cnt = 0;
++    try {
++      var vs = document.querySelectorAll("video");
++      for (var i = 0; i < vs.length; i++) {
++        if (vs[i] && !vs[i].paused && !vs[i].ended && vs[i].readyState >= 1) cnt++;
+       }
+     } catch (e) {}
++    return cnt;
+   }
+ 
+-  // -------------------------------------------------------------------------
+-  // 1. Lightweight no-op stubs for aborted paywall/CMP/analytics globals
+-  //    (Prevents ReferenceError / broken layout after NS_BINDING_ABORTED)
+-  // -------------------------------------------------------------------------
+   try {
+-    if (typeof window.tp === "undefined") {
+-      window.tp = [];
+-      window.tp.push = function (item) {
++    var pageWin = window.wrappedJSObject || window;
++    var mediaProto = pageWin.HTMLMediaElement && pageWin.HTMLMediaElement.prototype;
++    if (mediaProto && typeof mediaProto.play === "function" && !mediaProto.__ofcAutoplayGuard) {
++      var origMediaPlay = mediaProto.play;
++      var guardedPlay = function () {
+         try {
+-          if (Array.isArray(item) && item[0] === "init" && typeof item[1] === "function") {
+-            return 0;
++          var isLocal = isLoopback;
++          var hasGesture = (Date.now() - lastGestureTs) <= GESTURE_GRACE_MS;
++          var inPlayer = false;
++          try { inPlayer = !!(this && this.closest && this.closest("#movie_player, #player")); } catch (ec) {}
++          var watchOk = (isDedicatedWatchRoute() || inPlayer) && countPlayingVideos() < 2;
++          if (!isLocal && !hasGesture && !watchOk) {
++            try { this.preload = "none"; } catch (ep1) {}
++            try { if (this.tagName === "VIDEO" || this.tagName === "AUDIO") this.pause(); } catch (ep2) {}
++            stats.autoplayBlocked++;
++            if (typeof pageWin.Promise === "function" && pageWin.Promise.resolve) {
++              return pageWin.Promise.resolve();
++            }
++            return undefined;
+           }
+-        } catch (e) {}
+-        return 0;
++        } catch (eg) {}
++        return origMediaPlay.apply(this, arguments);
+       };
++      mediaProto.play = guardedPlay;
++      mediaProto.__ofcAutoplayGuard = true;
+     }
++  } catch (e) {}
++
++  // -------------------------------------------------------------------------
++  // 1. Safe no-op CMP / ad globals ONLY when absent (prevents ReferenceError
++  //    after pre-connect Necko abort of third-party tracker/CMP hosts).
++  // -------------------------------------------------------------------------
++  try {
+     if (typeof window.OneTrust === "undefined") {
+       window.OneTrust = {
+         Init: function () {},
+@@ -109,34 +141,13 @@
+     if (typeof window.OptanonWrapper === "undefined") {
+       window.OptanonWrapper = function () {};
+     }
+-    if (typeof window.WBD === "undefined") {
+-      window.WBD = {
+-        UserConsent: {
+-          addScript: function () {},
+-          getUserState: function () { return {}; },
+-          isReady: true
+-        }
+-      };
+-    } else if (!window.WBD.UserConsent) {
+-      window.WBD.UserConsent = {
+-        addScript: function () {},
+-        getUserState: function () { return {}; },
+-        isReady: true
+-      };
++    if (typeof window.tp === "undefined") {
++      window.tp = [];
++      window.tp.push = function () { return 0; };
+     }
+     if (typeof window._sf_async_config === "undefined") {
+       window._sf_async_config = {};
+     }
+-    if (typeof window.zion === "undefined") {
+-      window.zion = {
+-        init: function () {},
+-        track: function () {},
+-        pageView: function () {},
+-        event: function () {},
+-        consent: function () {},
+-        push: function () {}
+-      };
+-    }
+     if (typeof window.googletag === "undefined") {
+       window.googletag = {
+         cmd: { push: function () {} },
+@@ -163,163 +174,8 @@
+   } catch (e) {}
+ 
+   // -------------------------------------------------------------------------
+-  // 1b. Wave 19: CNN beforescriptexecute blocking & post-paint bundle replay
+-  //     Cancels CMP/telemetry loaders synchronously and defers the 3.35 MB
+-  //     inline window.modules hydration bundle until after firstPaint so
+-  //     responseEnd -> domInteractive -> firstPaint drops dramatically.
+-  // -------------------------------------------------------------------------
+-  var deferredModuleBundles = [];
+-  var replayScheduled = false;
+-  var replayDone = false;
+-
+-  function replayDeferredBundles() {
+-    if (replayDone || deferredModuleBundles.length === 0) {
+-      return;
+-    }
+-    replayDone = true;
+-    var bundles = deferredModuleBundles.slice();
+-    deferredModuleBundles = [];
+-    var dclCallbacks = [];
+-    var origWinAdd = window.addEventListener;
+-    var origDocAdd = document.addEventListener;
+-    var captureDCL = function (origFn, target) {
+-      return function (type, listener, options) {
+-        if (type === "DOMContentLoaded" && typeof listener === "function") {
+-          dclCallbacks.push(listener);
+-          return;
+-        }
+-        return origFn.call(target, type, listener, options);
+-      };
+-    };
+-    try {
+-      window.addEventListener = captureDCL(origWinAdd, window);
+-      document.addEventListener = captureDCL(origDocAdd, document);
+-      var mount = document.body || document.documentElement;
+-      if (mount && mount.appendChild) {
+-        for (var i = 0; i < bundles.length; i++) {
+-          var s = document.createElement("script");
+-          s.type = "text/javascript";
+-          s.setAttribute("data-ofc-replayed", "1");
+-          s.textContent = bundles[i];
+-          mount.appendChild(s);
+-          stats.scriptsReplayed++;
+-        }
+-      }
+-    } catch (e) {
+-      // ignore
+-    } finally {
+-      window.addEventListener = origWinAdd;
+-      document.addEventListener = origDocAdd;
+-    }
+-    if (dclCallbacks.length > 0) {
+-      stats.dclCallbacksReplayed += dclCallbacks.length;
+-      window.setTimeout(function () {
+-        var fakeEvt = null;
+-        try {
+-          fakeEvt = document.createEvent("Event");
+-          fakeEvt.initEvent("DOMContentLoaded", true, true);
+-        } catch (e0) {
+-          fakeEvt = { type: "DOMContentLoaded", target: document };
+-        }
+-        for (var j = 0; j < dclCallbacks.length; j++) {
+-          try {
+-            dclCallbacks[j].call(window, fakeEvt);
+-          } catch (e1) {}
+-        }
+-      }, 0);
+-    }
+-    // OFC-Net W21: CNN desktop horizontal navbar (US/World/Politics/...) measures
+-    // container width via resize listener; fire synthetic resize + unhide desktop links.
+-    if (isCnn && !isCnnVideoPage) {
+-      window.setTimeout(function () {
+-        try {
+-          var nav = document.querySelector(".header__nav-container, header nav");
+-          if (nav && nav.querySelectorAll) {
+-            var links = nav.querySelectorAll(".header__nav-item, .header__nav-item-link");
+-            for (var k = 0; k < links.length; k++) {
+-              var el = links[k];
+-              if (el.getAttribute && el.getAttribute("data-hidden") === "true") {
+-                el.setAttribute("data-hidden", "false");
+-              }
+-              if (el.style && el.style.display === "none") {
+-                el.style.display = "";
+-              }
+-            }
+-          }
+-          var revt = null;
+-          try {
+-            revt = document.createEvent("Event");
+-            revt.initEvent("resize", false, false);
+-          } catch (er0) {
+-            revt = new Event("resize");
+-          }
+-          window.dispatchEvent(revt);
+-        } catch (er1) {}
+-      }, 80);
+-    }
+-  }
+-
+-  function scheduleDeferredReplay() {
+-    if (replayScheduled || deferredModuleBundles.length === 0) {
+-      return;
+-    }
+-    replayScheduled = true;
+-    var fire = function () {
+-      window.setTimeout(replayDeferredBundles, 250);
+-    };
+-    if (typeof window.requestAnimationFrame === "function") {
+-      window.requestAnimationFrame(fire);
+-    } else {
+-      fire();
+-    }
+-    // Fallback if tab is backgrounded / occluded and rAF is throttled.
+-    window.setTimeout(replayDeferredBundles, 2500);
+-  }
+-
+-  if (isCnn && !isCnnVideoPage && document && document.addEventListener) {
+-    document.addEventListener("beforescriptexecute", function (ev) {
+-      try {
+-        var el = ev && ev.target;
+-        if (!el || !el.tagName || el.tagName.toUpperCase() !== "SCRIPT") {
+-          return;
+-        }
+-        if (el.getAttribute && el.getAttribute("data-ofc-replayed") === "1") {
+-          return;
+-        }
+-        var sid = el.id || "";
+-        if (sid === "preload-scripts" || sid === "external-scripts") {
+-          ev.preventDefault();
+-          stats.scriptsBlocked++;
+-          return;
+-        }
+-        var hasSrc = el.getAttribute && el.getAttribute("src");
+-        if (!hasSrc) {
+-          var txt = el.textContent || "";
+-          if (txt.indexOf("WBD.UserConsent.addScript") !== -1) {
+-            ev.preventDefault();
+-            stats.scriptsBlocked++;
+-            return;
+-          }
+-          if (txt.length > 500000 && txt.indexOf("window.modules") !== -1) {
+-            ev.preventDefault();
+-            deferredModuleBundles.push(txt);
+-            stats.scriptsDeferred++;
+-            if (document.readyState !== "loading") {
+-              scheduleDeferredReplay();
+-            }
+-            return;
+-          }
+-        }
+-      } catch (e) {}
+-    }, true);
+-    document.addEventListener("DOMContentLoaded", function () {
+-      scheduleDeferredReplay();
+-    }, false);
+-  }
+-
+-  // -------------------------------------------------------------------------
+-  // 2. Clamp IntersectionObserver rootMargin (positive px > 150 -> 150px;
+-  //    positive % > 20 -> 15%; leave negative margins untouched!)
++  // 2. Universal IntersectionObserver rootMargin clamp (> 300px -> 200px;
++  //    positive % > 20 -> 15%; leave negative margins untouched).
+   // -------------------------------------------------------------------------
+   try {
+     var NativeIO = window.IntersectionObserver;
+@@ -333,16 +189,15 @@
+         for (var i = 0; i < parts.length; i++) {
+           var m = /^([+]?)(\d+(?:\.\d+)?)(px|%)$/i.exec(parts[i]);
+           if (!m) {
+-            // Leaves negative values (-10px) and keywords untouched.
+             continue;
+           }
+           var val = parseFloat(m[2]);
+           var unit = m[3].toLowerCase();
+-          if (unit === "px" && val > 150) {
+-            parts[i] = "150px";
++          if (unit === "px" && val > IO_MAX_PX) {
++            parts[i] = IO_CLAMP_PX + "px";
+             changed = true;
+-          } else if (unit === "%" && val > 20) {
+-            parts[i] = "15%";
++          } else if (unit === "%" && val > IO_MAX_PCT) {
++            parts[i] = IO_CLAMP_PCT + "%";
+             changed = true;
+           }
+         }
+@@ -373,7 +228,20 @@
+     }
+   } catch (e) {}
+ 
+-  // Helper: safe viewport height (fallback 900 before first layout)
++  // -------------------------------------------------------------------------
++  // Helpers
++  // -------------------------------------------------------------------------
++  var PLACEHOLDER_IMG = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
++
++  var mutating = false;
++  var pendingPass = false;
++  var heroKeptCount = 0;
++  var deferredImgs = [];
++  var deferredIframes = [];
++  var deferredVideos = [];
++  var foldedBlocks = []; // { el, origDisplay, origDocTop }
++  var scrollTimer = null;
++
+   function getViewportHeight() {
+     try {
+       var h = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+@@ -383,6 +251,17 @@
+     }
+   }
+ 
++  function getScrollY() {
++    try {
++      return window.pageYOffset ||
++        (document.documentElement && document.documentElement.scrollTop) ||
++        (document.body && document.body.scrollTop) ||
++        0;
++    } catch (e) {
++      return 0;
++    }
++  }
++
+   function isSameOriginHost(urlStr) {
+     if (!urlStr || /^data:|^blob:|^about:|^javascript:/i.test(urlStr)) {
+       return true;
+@@ -405,7 +284,7 @@
+     return false;
+   }
+ 
+-  function hasMediaDescendant(el) {
++  function hasProtectedDescendant(el) {
+     if (!el || !el.querySelector) {
+       return false;
+     }
+@@ -413,54 +292,44 @@
+       if (el.id === "player" || el.id === "movie_player") {
+         return true;
+       }
+-      if (el.querySelector("video, audio, #player, #movie_player")) {
++      if (el.querySelector("video, audio, header, nav, main, #player, #movie_player")) {
+         return true;
+       }
+     } catch (e) {}
+     return false;
+   }
+ 
+-  function unlockBodyScrollIfStuck() {
++  function isInsideProtectedLandmark(el) {
+     try {
+-      if (!isCnn) {
+-        return;
+-      }
+-      var b = document.body;
+-      var de = document.documentElement;
+-      if (b && b.style && b.style.overflow === "hidden") {
+-        b.style.overflow = "";
+-        stats.overflowUnlocks++;
++      if (!el || !el.parentNode) {
++        return false;
+       }
+-      if (de && de.style && de.style.overflow === "hidden") {
+-        de.style.overflow = "";
+-        stats.overflowUnlocks++;
+-      }
+-      if (b && b.classList) {
+-        var cls = ["onetrust-open", "ot-sdk-open", "tp-modal-open", "user-consent-open"];
+-        for (var i = 0; i < cls.length; i++) {
+-          if (b.classList.contains(cls[i])) {
+-            b.classList.remove(cls[i]);
+-            stats.overflowUnlocks++;
+-          }
++      var p = el.parentNode;
++      while (p && p.nodeType === 1) {
++        var tag = p.tagName ? p.tagName.toUpperCase() : "";
++        if (tag === "HEADER" || tag === "NAV" || tag === "MAIN") {
++          return true;
+         }
++        if (p.id === "movie_player" || p.id === "player") {
++          return true;
++        }
++        p = p.parentNode;
+       }
+     } catch (e) {}
++    return false;
+   }
+ 
+-  // Transparent 1x1 gif placeholder avoids broken-image icon while deferred
+-  var PLACEHOLDER_IMG = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+-
+-  var mutating = false;
+-  var pendingPass = false;
+-  var heroKeptCount = 0;
+-  var MAX_HERO_IMGS = 12;
+-
+-  var deferredImgs = [];
+-  var deferredIframes = [];
+-  var foldedZones = [];
+-  var loadMoreBtn = null;
+-  var scrollTimer = null;
++  function isInsideFoldedBlock(el) {
++    try {
++      return !!(el && el.closest && el.closest("[data-ofc-folded='1']"));
++    } catch (e) {
++      return false;
++    }
++  }
+ 
++  // -------------------------------------------------------------------------
++  // 3. Universal off-screen <img>, <picture><source>, and <iframe> deferral
++  // -------------------------------------------------------------------------
+   function deferImageAndSources(img) {
+     if (!img || img.getAttribute("data-ofc-deferred") === "1") {
+       return;
+@@ -481,7 +350,6 @@
+     img.setAttribute("data-ofc-deferred", "1");
+     try { img.setAttribute("decoding", "async"); } catch (e) {}
+ 
+-    // Defer <picture> > <source srcset> first
+     for (var i = 0; i < sources.length; i++) {
+       var s = sources[i];
+       if (s.getAttribute("data-ofc-deferred") === "1") {
+@@ -512,7 +380,7 @@
+     if (!img || img.getAttribute("data-ofc-deferred") !== "1") {
+       return;
+     }
+-    // Restore order per spec: <source srcset> -> img.srcset -> img.src
++    // Restore order: <source srcset> -> img.srcset -> img.src
+     var parent = img.parentNode;
+     if (parent && parent.tagName && parent.tagName.toUpperCase() === "PICTURE" && parent.querySelectorAll) {
+       var sources = parent.querySelectorAll("source[data-ofc-deferred='1']");
+@@ -572,119 +440,54 @@
+     stats.iframesRestored++;
+   }
+ 
+-  function updateLoadMoreButton() {
+-    if (!isCnn) {
+-      return;
+-    }
+-    if (foldedZones.length === 0) {
+-      if (loadMoreBtn && loadMoreBtn.parentNode) {
+-        loadMoreBtn.parentNode.removeChild(loadMoreBtn);
+-        loadMoreBtn = null;
+-      }
+-      return;
+-    }
+-    if (!loadMoreBtn && document.body) {
+-      var btn = document.createElement("button");
+-      btn.id = "ofc-load-more-sections";
+-      btn.type = "button";
+-      btn.setAttribute(
+-        "style",
+-        "display:block;margin:16px auto 28px;padding:10px 22px;" +
+-        "background:#cc0000;color:#ffffff;border:none;border-radius:4px;" +
+-        "font:bold 14px/1.2 -apple-system,Helvetica Neue,Arial,sans-serif;" +
+-        "cursor:pointer;z-index:9999;"
+-      );
+-      btn.addEventListener("click", function () {
+-        unfoldNextZones(3);
+-      }, false);
+-      if (foldedZones.length > 0 && foldedZones[0] && foldedZones[0].parentNode) {
+-        foldedZones[0].parentNode.insertBefore(btn, foldedZones[0]);
+-      } else {
+-        document.body.appendChild(btn);
+-      }
+-      loadMoreBtn = btn;
+-    } else if (loadMoreBtn && foldedZones.length > 0 && foldedZones[0] && foldedZones[0].parentNode) {
+-      // Keep the button positioned directly before the next folded zone after partial unfolds.
+-      foldedZones[0].parentNode.insertBefore(loadMoreBtn, foldedZones[0]);
+-    }
+-    if (loadMoreBtn) {
+-      loadMoreBtn.textContent = "Load more sections (" + foldedZones.length + " remaining)";
+-    }
+-  }
+-
+-  function unfoldNextZones(count) {
+-    if (!foldedZones.length) {
++  // -------------------------------------------------------------------------
++  // 4. Universal heavy-document off-screen block folding (> 1500 DOM nodes)
++  //    Folds top-level <section> / <article> blocks whose top is > 2.5x
++  //    viewport height. Never folds header, nav, main, or media containers.
++  // -------------------------------------------------------------------------
++  function unfoldEntry(entry) {
++    var el = entry && entry.el;
++    if (!el || el.getAttribute("data-ofc-folded") !== "1") {
+       return;
+     }
+-    var n = Math.min(count || 3, foldedZones.length);
+-    for (var i = 0; i < n; i++) {
+-      var z = foldedZones.shift();
+-      if (!z) {
+-        continue;
++    el.setAttribute("data-ofc-unfolded", "1");
++    el.style.display = entry.origDisplay || "";
++    el.removeAttribute("data-ofc-orig-display");
++    el.setAttribute("data-ofc-folded", "0");
++    stats.blocksUnfolded++;
++    if (el.querySelectorAll) {
++      var imgs = el.querySelectorAll("img[data-ofc-deferred='1']");
++      for (var i = 0; i < imgs.length; i++) {
++        restoreImageAndSources(imgs[i]);
+       }
+-      z.setAttribute("data-ofc-unfolded", "1");
+-      var origDisplay = z.getAttribute("data-ofc-orig-display");
+-      z.style.display = origDisplay !== null ? origDisplay : "";
+-      z.removeAttribute("data-ofc-orig-display");
+-      z.setAttribute("data-ofc-folded", "0");
+-      stats.zonesUnfolded++;
+-      // Restore images inside newly unfolded zone if near viewport
+-      if (z.querySelectorAll) {
+-        var imgs = z.querySelectorAll("img[data-ofc-deferred='1']");
+-        for (var j = 0; j < imgs.length; j++) {
+-          restoreImageAndSources(imgs[j]);
+-        }
++      var frames = el.querySelectorAll("iframe[data-ofc-deferred='1']");
++      for (var j = 0; j < frames.length; j++) {
++        restoreIframe(frames[j]);
+       }
+     }
+-    updateLoadMoreButton();
+-  }
+-
+-  function unfoldAllZones() {
+-    if (foldedZones.length > 0) {
+-      unfoldNextZones(foldedZones.length);
+-    }
+   }
+ 
+-  function getScrollY() {
+-    try {
+-      return window.pageYOffset || (document.documentElement && document.documentElement.scrollTop) || (document.body && document.body.scrollTop) || 0;
+-    } catch (e) {
+-      return 0;
++  function unfoldAllBlocks() {
++    while (foldedBlocks.length > 0) {
++      unfoldEntry(foldedBlocks.shift());
+     }
+   }
+ 
+-  function foldStaticNewsZones(ih) {
+-    // STRICTLY scoped to static SSR news (cnn.com) ONLY!
+-    // Never fold on YouTube or Reddit (infinite scroll sentinels would fire immediately).
+-    if (!isCnn || !document.querySelectorAll) {
++  function foldHeavyDocBlocks(ih, scrollY) {
++    if (!document.querySelectorAll || !document.getElementsByTagName) {
+       return;
+     }
+-    // Wave 19: First register zones already hidden at t=0s by #ofc-preparse-fold.
+-    if (!isCnnVideoPage) {
+-      try {
+-        var preFolded = document.querySelectorAll(PREPARSE_ZONE_SELECTOR);
+-        for (var p = 0; p < preFolded.length; p++) {
+-          var pz = preFolded[p];
+-          if (!pz || pz.getAttribute("data-ofc-folded") !== null) {
+-            continue;
+-          }
+-          if (hasMediaDescendant(pz)) {
+-            pz.setAttribute("data-ofc-unfolded", "1");
+-            pz.setAttribute("data-ofc-folded", "0");
+-            continue;
+-          }
+-          pz.setAttribute("data-ofc-orig-display", pz.style.display || "");
+-          pz.setAttribute("data-ofc-folded", "1");
+-          foldedZones.push(pz);
+-          stats.zonesFolded++;
+-        }
+-      } catch (e) {}
++    var nodeCount = document.getElementsByTagName("*").length;
++    stats.domNodes = nodeCount;
++    if (nodeCount <= HEAVY_DOC_NODE_THRESHOLD) {
++      stats.heavyDoc = false;
++      return;
+     }
+-    var candidates = document.querySelectorAll("[data-analytics-collection='zone'], .zone, .product-zone, section");
+-    var scrollY = getScrollY();
+-    var threshold = scrollY + ih * 1.8;
+-    // Always keep at least the first 2 top-level content zones live
+-    var keptZones = 0;
++    stats.heavyDoc = true;
++
++    var foldThreshold = scrollY + ih * BLOCK_FOLD_FACTOR;
++    var candidates = document.querySelectorAll("section, article");
++    var kept = 0;
+     for (var i = 0; i < candidates.length; i++) {
+       var el = candidates[i];
+       if (!el || el.getAttribute("data-ofc-folded") !== null) {
+@@ -694,36 +497,38 @@
+       if (tag === "HEADER" || tag === "NAV" || tag === "MAIN") {
+         continue;
+       }
+-      // Don't fold if element contains header/nav/main/video/audio/#player/#movie_player
+-      if (hasMediaDescendant(el)) {
++      // Top-level only: skip nested section/article inside another section/article.
++      if (el.parentNode && el.parentNode.closest && el.parentNode.closest("section, article")) {
+         continue;
+       }
+-      if (el.querySelector && el.querySelector("header, nav, main")) {
+-        continue;
+-      }
+-      // Skip nested candidates already inside a folded zone
+-      if (el.parentNode && el.parentNode.closest && el.parentNode.closest("[data-ofc-folded='1']")) {
++      if (isInsideProtectedLandmark(el) || hasProtectedDescendant(el)) {
++        el.setAttribute("data-ofc-folded", "0");
+         continue;
+       }
+       var rect = el.getBoundingClientRect();
+-      var docTop = rect.top + scrollY;
+       if (rect.height <= 40) {
+         continue;
+       }
+-      if (keptZones < 2 || docTop <= threshold) {
+-        keptZones++;
++      var docTop = rect.top + scrollY;
++      if (kept < 2 || docTop <= foldThreshold) {
++        kept++;
+         el.setAttribute("data-ofc-folded", "0");
+       } else {
+-        el.setAttribute("data-ofc-orig-display", el.style.display || "");
++        var origDisplay = el.style ? (el.style.display || "") : "";
++        el.setAttribute("data-ofc-orig-display", origDisplay);
+         el.setAttribute("data-ofc-folded", "1");
+-        el.style.display = "none";
+-        foldedZones.push(el);
+-        stats.zonesFolded++;
++        if (el.style) {
++          el.style.display = "none";
++        }
++        foldedBlocks.push({ el: el, origDisplay: origDisplay, origDocTop: docTop });
++        stats.blocksFolded++;
+       }
+     }
+-    updateLoadMoreButton();
+   }
+ 
++  // -------------------------------------------------------------------------
++  // 5. Viewport pass & scroll restore pass
++  // -------------------------------------------------------------------------
+   function runViewportPass(allowFold) {
+     if (mutating) {
+       return;
+@@ -733,42 +538,37 @@
+       stats.passes++;
+       var ih = getViewportHeight();
+       var scrollY = getScrollY();
+-      var imgThreshold = ih * 1.5;
++      var deferLimit = scrollY + ih * IMG_DEFER_FACTOR;
+ 
+-      // 1. Fold deeper zones first on static SSR news (CNN only)
+-      if (allowFold && isCnn) {
+-        foldStaticNewsZones(ih);
++      if (allowFold) {
++        foldHeavyDocBlocks(ih, scrollY);
+       }
+ 
+-      // 2. Gate images (below-the-fold deferred; hero/above-the-fold kept)
+-      if (document.querySelectorAll && !isYoutube) {
++      if (document.querySelectorAll) {
+         var imgs = document.querySelectorAll("img");
+         for (var i = 0; i < imgs.length; i++) {
+           var img = imgs[i];
+           if (img.getAttribute("data-ofc-deferred") !== null) {
+             continue;
+           }
+-          // Skip tiny icons / pixels
+           var w = img.width || parseInt(img.getAttribute("width") || "0", 10) || 0;
+           var h = img.height || parseInt(img.getAttribute("height") || "0", 10) || 0;
+           if (w > 0 && w <= 24 && h > 0 && h <= 24) {
+             img.setAttribute("data-ofc-deferred", "0");
+             continue;
+           }
+-          // Inside a folded zone (or pre-parse CSS-folded zone) -> always defer
+-          if (
+-            img.closest &&
+-            (img.closest("[data-ofc-folded='1']") ||
+-              (isCnn && !isCnnVideoPage && img.closest(PREPARSE_ZONE_SELECTOR)))
+-          ) {
++          if (isInsideFoldedBlock(img)) {
+             deferImageAndSources(img);
+             continue;
+           }
++          if (img.closest && img.closest("video, audio, #movie_player")) {
++            img.setAttribute("data-ofc-deferred", "0");
++            stats.imgsKept++;
++            continue;
++          }
+           var rect = img.getBoundingClientRect();
+           var docTop = rect.top + scrollY;
+-          var isVisibleViewport = docTop < (scrollY + ih);
+-          if (isVisibleViewport) {
+-            // Always keep images inside the visible initial viewport.
++          if (docTop < (scrollY + ih)) {
+             try {
+               if (img.getAttribute("decoding") !== "async") {
+                 img.setAttribute("decoding", "async");
+@@ -777,26 +577,23 @@
+             img.setAttribute("data-ofc-deferred", "0");
+             heroKeptCount++;
+             stats.imgsKept++;
+-          } else if (heroKeptCount < MAX_HERO_IMGS && docTop < (scrollY + imgThreshold)) {
+-            heroKeptCount++;
++          } else if (heroKeptCount < MAX_HERO_IMGS && docTop < deferLimit) {
+             try {
+               if (img.getAttribute("decoding") !== "async") {
+                 img.setAttribute("decoding", "async");
+               }
+             } catch (e) {}
+             img.setAttribute("data-ofc-deferred", "0");
++            heroKeptCount++;
+             stats.imgsKept++;
+-          } else if (docTop >= (scrollY + ih)) {
++          } else if (docTop >= deferLimit) {
+             deferImageAndSources(img);
+           } else {
+             img.setAttribute("data-ofc-deferred", "0");
+             stats.imgsKept++;
+           }
+         }
+-      }
+ 
+-      // 3. Defer offscreen third-party iframes
+-      if (document.querySelectorAll) {
+         var iframes = document.querySelectorAll("iframe");
+         for (var j = 0; j < iframes.length; j++) {
+           var fr = iframes[j];
+@@ -805,16 +602,35 @@
+           }
+           var frect = fr.getBoundingClientRect();
+           var fdocTop = frect.top + scrollY;
+-          if (fdocTop >= (scrollY + imgThreshold) || (fr.closest && fr.closest("[data-ofc-folded='1']"))) {
++          if (fdocTop >= deferLimit || isInsideFoldedBlock(fr)) {
+             deferIframe(fr);
+           } else {
+             fr.setAttribute("data-ofc-deferred", "0");
+           }
+         }
+-      }
+ 
+-      // 4. Keep body scrollable if consent/paywall abort locked overflow
+-      unlockBodyScrollIfStuck();
++        // General off-screen <video> pause/preload-cap (never touches #movie_player / #player)
++        var vids = document.querySelectorAll("video, audio");
++        for (var vIdx = 0; vIdx < vids.length; vIdx++) {
++          var vid = vids[vIdx];
++          if (!vid || vid.getAttribute("data-ofc-vid-deferred") === "1") {
++            continue;
++          }
++          if (vid.closest && vid.closest("#movie_player, #player")) {
++            continue;
++          }
++          var vrect = vid.getBoundingClientRect();
++          var vdocTop = vrect.top + scrollY;
++          var ungestured = !isLoopback && (Date.now() - lastGestureTs) > GESTURE_GRACE_MS;
++          if (vdocTop >= deferLimit || isInsideFoldedBlock(vid) || (ungestured && !isDedicatedWatchRoute())) {
++            vid.setAttribute("data-ofc-vid-deferred", "1");
++            try { vid.preload = "none"; } catch (e) {}
++            try { if (!vid.paused) vid.pause(); } catch (e) {}
++            stats.videosPaused++;
++            deferredVideos.push(vid);
++          }
++        }
++      }
+     } catch (e) {
+       // ignore
+     } finally {
+@@ -829,16 +645,42 @@
+     mutating = true;
+     try {
+       var ih = getViewportHeight();
+-      var restoreLimit = ih + 700;
++      var scrollY = getScrollY();
++      var restoreLimit = ih + RESTORE_MARGIN_PX;
++
++      // Auto-unfold folded blocks as user scrolls near the fold or document bottom.
++      if (foldedBlocks.length > 0) {
++        var docH = Math.max(
++          (document.documentElement && document.documentElement.scrollHeight) || 0,
++          (document.body && document.body.scrollHeight) || 0
++        );
++        var nearBottom = docH > 0 && (scrollY + ih) >= (docH - ih);
++        var unfoldThreshold = scrollY + ih * 2.0;
++        var remainingBlocks = [];
++        var unfoldedAny = false;
++        for (var b = 0; b < foldedBlocks.length; b++) {
++          var entry = foldedBlocks[b];
++          if (!entry || !entry.el || !entry.el.parentNode || entry.el.getAttribute("data-ofc-folded") !== "1") {
++            continue;
++          }
++          if (entry.origDocTop <= unfoldThreshold || (nearBottom && !unfoldedAny)) {
++            unfoldEntry(entry);
++            unfoldedAny = true;
++          } else {
++            remainingBlocks.push(entry);
++          }
++        }
++        foldedBlocks = remainingBlocks;
++      }
+ 
+-      // Restore deferred images within 700px of viewport
++      // Restore deferred images within RESTORE_MARGIN_PX of viewport
+       var remainingImgs = [];
+       for (var i = 0; i < deferredImgs.length; i++) {
+         var img = deferredImgs[i];
+         if (!img || !img.parentNode || img.getAttribute("data-ofc-deferred") !== "1") {
+           continue;
+         }
+-        if (img.closest && img.closest("[data-ofc-folded='1']")) {
++        if (isInsideFoldedBlock(img)) {
+           remainingImgs.push(img);
+           continue;
+         }
+@@ -847,7 +689,7 @@
+           remainingImgs.push(img);
+           continue;
+         }
+-        if (rect.top <= restoreLimit && rect.bottom >= -700) {
++        if (rect.top <= restoreLimit && rect.bottom >= -RESTORE_MARGIN_PX) {
+           restoreImageAndSources(img);
+         } else {
+           remainingImgs.push(img);
+@@ -855,19 +697,23 @@
+       }
+       deferredImgs = remainingImgs;
+ 
+-      // Restore deferred iframes within 700px of viewport
++      // Restore deferred iframes within RESTORE_MARGIN_PX of viewport
+       var remainingFrames = [];
+       for (var j = 0; j < deferredIframes.length; j++) {
+         var fr = deferredIframes[j];
+         if (!fr || !fr.parentNode || fr.getAttribute("data-ofc-deferred") !== "1") {
+           continue;
+         }
++        if (isInsideFoldedBlock(fr)) {
++          remainingFrames.push(fr);
++          continue;
++        }
+         var frect = fr.getBoundingClientRect();
+         if (frect.top === 0 && frect.bottom === 0 && frect.width === 0 && frect.height === 0) {
+           remainingFrames.push(fr);
+           continue;
+         }
+-        if (frect.top <= restoreLimit && frect.bottom >= -700) {
++        if (frect.top <= restoreLimit && frect.bottom >= -RESTORE_MARGIN_PX) {
+           restoreIframe(fr);
+         } else {
+           remainingFrames.push(fr);
+@@ -875,17 +721,26 @@
+       }
+       deferredIframes = remainingFrames;
+ 
+-      // Progressive unfold on static SSR news when near bottom
+-      if (isCnn && foldedZones.length > 0) {
+-        var scrollY = getScrollY();
+-        var docH = Math.max(
+-          (document.documentElement && document.documentElement.scrollHeight) || 0,
+-          (document.body && document.body.scrollHeight) || 0
+-        );
+-        if (docH > 0 && (scrollY + ih) >= (docH - 600)) {
+-          unfoldNextZones(3);
++      // Restore deferred video preload when scrolled near viewport
++      var remainingVids = [];
++      for (var k = 0; k < deferredVideos.length; k++) {
++        var vd = deferredVideos[k];
++        if (!vd || !vd.parentNode || vd.getAttribute("data-ofc-vid-deferred") !== "1") {
++          continue;
++        }
++        if (isInsideFoldedBlock(vd)) {
++          remainingVids.push(vd);
++          continue;
++        }
++        var vdrect = vd.getBoundingClientRect();
++        if (vdrect.top <= restoreLimit && vdrect.bottom >= -RESTORE_MARGIN_PX) {
++          vd.setAttribute("data-ofc-vid-deferred", "0");
++          try { vd.preload = "metadata"; } catch (e) {}
++        } else {
++          remainingVids.push(vd);
+         }
+       }
++      deferredVideos = remainingVids;
+     } catch (e) {
+       // ignore
+     } finally {
+@@ -909,18 +764,15 @@
+     }
+   }
+ 
+-  // Wait for DOMContentLoaded — NO getBoundingClientRect() inside raw MutationObserver!
+   if (document.readyState === "loading") {
+     document.addEventListener("DOMContentLoaded", function () {
+       schedulePass(true);
+       window.setTimeout(function () { schedulePass(true); }, 300);
+-      window.setTimeout(function () { unlockBodyScrollIfStuck(); }, 1200);
+     }, false);
+   } else {
+     schedulePass(true);
+   }
+ 
+-  // Throttled scroll listener
+   window.addEventListener("scroll", function () {
+     if (scrollTimer) {
+       return;
+@@ -931,17 +783,9 @@
+     }, 100);
+   }, true);
+ 
+-  // Unfold on hashchange or focus if needed on CNN
+-  if (isCnn) {
+-    window.addEventListener("hashchange", function () {
+-      unfoldAllZones();
+-    }, false);
+-    window.addEventListener("focus", function () {
+-      unlockBodyScrollIfStuck();
+-    }, false);
+-  }
++  window.addEventListener("hashchange", unfoldAllBlocks, false);
++  window.addEventListener("beforeprint", unfoldAllBlocks, false);
+ 
+-  // Debounced Element-only MutationObserver (never thrashes on text/timestamp ticks!)
+   try {
+     if (typeof window.MutationObserver === "function") {
+       var moTimer = null;
+@@ -953,18 +797,14 @@
+         if (mutations && mutations.length) {
+           for (var i = 0; i < mutations.length; i++) {
+             var added = mutations[i].addedNodes;
+-            if (!added) {
+-              continue;
+-            }
++            if (!added) continue;
+             for (var j = 0; j < added.length; j++) {
+               if (added[j] && added[j].nodeType === 1) {
+                 hasAddedEl = true;
+                 break;
+               }
+             }
+-            if (hasAddedEl) {
+-              break;
+-            }
++            if (hasAddedEl) break;
+           }
+         }
+         if (!hasAddedEl) {
+@@ -972,7 +812,7 @@
+         }
+         moTimer = window.setTimeout(function () {
+           moTimer = null;
+-          runViewportPass(isCnn && document.readyState !== "complete");
++          runViewportPass(document.readyState !== "complete");
+         }, 250);
+       });
+       var attachMO = function () {
+@@ -987,7 +827,4 @@
+       }
+     }
+   } catch (e) {}
+-
+-  // Keep shield stats exposed cleanly even on Reddit's lighter runs
+-  void isReddit;
+ })();
+--- a/basilisk/internaluserscripts/bundled-scripts/youtube-video-first.user.js
++++ b/basilisk/internaluserscripts/bundled-scripts/youtube-video-first.user.js
+@@ -29,22 +29,50 @@
+   var STYLE_ID = "ofc-yt-video-first-style";
+   var PREVIEW_STYLE_ID = "ofc-yt-no-hover-preview";
+   var BTN_ID = "ofc-yt-video-first-btn";
+-  var POPOUT_BTN_ID = "ofc-yt-popout-btn";
++  var DIRECT_VID_ID = "ofc-direct-video";
++  var _preparedVid = null;
++  var _preparedMeta = null;
++  var _directSwappedFor = null;
+   var PREVIEW_CSS_TEXT = [
+     "/* OFC-Net W22/W23: Kill inline hover video previews & animated overlays on non-/watch pages */",
+     "ytd-video-preview, #video-preview, ytd-thumbnail-overlay-loading-preview-renderer,",
+     "#mouseover-overlay, ytd-moving-thumbnail-renderer, #hover-overlays { display: none !important; visibility: hidden !important; pointer-events: none !important; }"
+   ].join("\n");
+ 
+-  // OFC-Net W23: Block inline <video>.play() on non-/watch pages (stops homepage hover previews
++  // OFC-Net W24/W26: Unmute swapped secondary <video> elements on /watch when ad-skip leaves them muted,
++  // unless the user explicitly clicked mute while playing. Only fires on play/playing after user
++  // gesture — never forces autoplay when media.autoplay.enabled = false.
++  try {
++    function ensureUnmutedOnWatch(v) {
++      if (!enabled || !isWatchPage() || !v || v.tagName !== "VIDEO" || v.paused) return;
++      if (!v.__ofcAudioGuard) {
++        v.__ofcAudioGuard = true;
++        v.__ofcUserMuted = false;
++        v.addEventListener("volumechange", function () {
++          if (v.muted && !v.paused && v.currentTime > 1.0 && v.__ofcAutoUnmutedOnce) {
++            v.__ofcUserMuted = true;
++          }
++        }, false);
++      }
++      if (v.muted && !v.__ofcUserMuted) {
++        v.__ofcAutoUnmutedOnce = true;
++        try { v.muted = false; if (v.volume === 0) v.volume = 1.0; } catch (eu) {}
++      }
++    }
++    document.addEventListener("play", function (ev) { ensureUnmutedOnWatch(ev.target); }, true);
++    document.addEventListener("playing", function (ev) { ensureUnmutedOnWatch(ev.target); }, true);
++  } catch (e) {}
++
++  // OFC-Net W23/W26: Block inline <video>.play() on non-/watch pages (stops homepage hover previews
+   // without relying on stripped cross-origin Referrer paths in Necko).
+   try {
+-    if (window.HTMLMediaElement && window.HTMLMediaElement.prototype && window.HTMLMediaElement.prototype.play) {
+-      var origMediaPlay = window.HTMLMediaElement.prototype.play;
+-      window.HTMLMediaElement.prototype.play = function () {
++    var pageWin = window.wrappedJSObject || window;
++    if (pageWin.HTMLMediaElement && pageWin.HTMLMediaElement.prototype && pageWin.HTMLMediaElement.prototype.play) {
++      var origMediaPlay = pageWin.HTMLMediaElement.prototype.play;
++      pageWin.HTMLMediaElement.prototype.play = function () {
+         if (enabled && !isWatchPage() && this && this.tagName === "VIDEO") {
+           try { this.pause(); } catch (ep) {}
+-          return (typeof Promise === "function" && Promise.resolve) ? Promise.resolve() : undefined;
++          return (typeof pageWin.Promise === "function" && pageWin.Promise.resolve) ? pageWin.Promise.resolve() : undefined;
+         }
+         return origMediaPlay.apply(this, arguments);
+       };
+@@ -62,7 +90,9 @@
+   var CSS_TEXT = [
+     "/* OFC-Net Video-First: kill CSS animations/transitions/blur */",
+     "*, *::before, *::after { animation: none !important; transition: none !important; backdrop-filter: none !important; }",
+-    "/* Hide heavy non-video chrome to stop layout/paint churn (W23 high-specificity) */",
++    "/* Hide heavy non-video chrome to stop layout/paint churn (W26 ultra-high-specificity) */",
++    "html body ytd-app ytd-page-manager ytd-watch-flexy #secondary,",
++    "html body ytd-app ytd-page-manager ytd-watch-flexy #secondary.ytd-watch-flexy,",
+     "ytd-watch-flexy #secondary, ytd-watch-flexy #secondary.ytd-watch-flexy,",
+     "ytd-watch-flexy[flexy] #secondary, ytd-watch-flexy[is-two-columns_] #secondary,",
+     "ytd-watch-flexy #secondary-inner, ytd-watch-flexy #related,",
+@@ -90,6 +120,41 @@
+   // player callbacks and stats/playback state machines run normally.
+   // Ad/tracker hosts are blocked natively in C++ nsHttpChannel.cpp.
+ 
++  function enforceWatchInlineHide(hide) {
++    var sels = [
++      "#secondary",
++      "ytd-watch-flexy #secondary",
++      "#secondary-inner",
++      "#related",
++      "#comments",
++      "ytd-comments"
++    ];
++    try {
++      for (var i = 0; i < sels.length; i++) {
++        var nodes = document.querySelectorAll(sels[i]);
++        for (var j = 0; j < nodes.length; j++) {
++          var n = nodes[j];
++          if (!n || !n.style) continue;
++          if (hide) {
++            n.style.setProperty("display", "none", "important");
++            n.style.setProperty("visibility", "hidden", "important");
++            n.style.setProperty("width", "0px", "important");
++            n.style.setProperty("max-width", "0px", "important");
++            n.style.setProperty("height", "0px", "important");
++            n.style.setProperty("overflow", "hidden", "important");
++          } else {
++            n.style.removeProperty("display");
++            n.style.removeProperty("visibility");
++            n.style.removeProperty("width");
++            n.style.removeProperty("max-width");
++            n.style.removeProperty("height");
++            n.style.removeProperty("overflow");
++          }
++        }
++      }
++    } catch (e) {}
++  }
++
+   function applyStyle() {
+     var root = document.head || document.documentElement;
+     if (!root) return;
+@@ -115,8 +180,112 @@
+       }
+       // W23: Always move to last child of <head> so high-specificity rules win Polymer cascade.
+       root.appendChild(el);
+-    } else if (el && el.parentNode) {
+-      el.parentNode.removeChild(el);
++      enforceWatchInlineHide(true);
++    } else {
++      if (el && el.parentNode) {
++        el.parentNode.removeChild(el);
++      }
++      enforceWatchInlineHide(false);
++    }
++  }
++
++  function getWatchId() {
++    try {
++      var m = /[?&]v=([A-Za-z0-9_-]{11})/.exec(String(window.location.search || ""));
++      return m ? m[1] : null;
++    } catch (e) {
++      return null;
++    }
++  }
++
++  function relayBridge(action, vid, cb) {
++    var reqId = "yt-" + action + "-" + Date.now();
++    var done = false;
++    var listener = function (ev) {
++      if (done) return;
++      try {
++        var d = JSON.parse(String((ev && ev.detail) || "{}"));
++        if (d.id !== reqId) return;
++        done = true;
++        document.removeEventListener("ofc-vidplay-response", listener, false);
++        var parsed = {};
++        try { parsed = JSON.parse(String(d.body || "{}")); } catch (ep) {}
++        if (cb) cb(d.status || 0, parsed);
++      } catch (e) {}
++    };
++    document.addEventListener("ofc-vidplay-response", listener, false);
++    try {
++      var payload = { id: reqId, action: action, max_width: 854 };
++      if (vid) payload.v = vid;
++      var cev = document.createEvent("CustomEvent");
++      cev.initCustomEvent("ofc-vidplay-request", false, false, JSON.stringify(payload));
++      document.dispatchEvent(cev);
++    } catch (e) {
++      document.removeEventListener("ofc-vidplay-response", listener, false);
++    }
++  }
++
++  function prewarmStream() {
++    if (!isWatchPage()) return;
++    var vid = getWatchId();
++    if (!vid || _preparedVid === vid) return;
++    _preparedVid = vid;
++    _preparedMeta = null;
++    relayBridge("prepare", vid, function (status, info) {
++      if (status === 200 && info) {
++        _preparedMeta = info;
++      }
++    });
++  }
++
++  function swapInPageDirect(vid, resumeSec) {
++    if (!vid || _directSwappedFor === vid) return false;
++    if (!_preparedMeta || !_preparedMeta.streamable_full) return false;
++    var host = document.getElementById("movie_player") || document.querySelector("ytd-watch-flexy #player");
++    if (!host) return false;
++    _directSwappedFor = vid;
++    try {
++      var oldVs = host.querySelectorAll("video");
++      for (var i = 0; i < oldVs.length; i++) {
++        if (oldVs[i].id !== DIRECT_VID_ID) {
++          try { oldVs[i].pause(); oldVs[i].muted = true; } catch (ep) {}
++        }
++      }
++    } catch (e) {}
++    var dv = document.getElementById(DIRECT_VID_ID);
++    if (!dv) {
++      dv = document.createElement("video");
++      dv.id = DIRECT_VID_ID;
++      dv.controls = true;
++      dv.autoplay = true;
++      dv.playsInline = true;
++      dv.style.cssText =
++        "position:absolute;left:0;top:0;width:100%;height:100%;z-index:9999;background:#000;";
++      host.style.position = "relative";
++      host.appendChild(dv);
++    }
++    var src = "http://127.0.0.1:4255/stream?v=" + encodeURIComponent(vid) +
++      (resumeSec > 1 ? "#t=" + Math.floor(resumeSec) : "");
++    dv.src = src;
++    try { dv.muted = false; dv.volume = 1.0; dv.play(); } catch (e) {}
++    return true;
++  }
++
++  function checkAutoHandoff() {
++    if (!enabled || !isWatchPage()) return;
++    var vid = getWatchId();
++    if (!vid || _directSwappedFor === vid) return;
++    var mp = document.getElementById("movie_player");
++    var wmp = mp && (mp.wrappedJSObject || mp);
++    var err = null;
++    try {
++      var vd = wmp && wmp.getVideoData && wmp.getVideoData();
++      if (vd && vd.errorCode) err = String(vd.errorCode);
++    } catch (e) {}
++    if (err && /spsreject|error|fail/i.test(err)) {
++      var v = document.querySelector("#movie_player video") || document.querySelector("video");
++      var ct = (v && isFinite(v.currentTime)) ? v.currentTime : 0;
++      swapInPageDirect(vid, ct);
+     }
+   }
+ 
+@@ -144,51 +313,7 @@
+       syncLabel();
+       document.body.appendChild(btn);
+     }
+-    if (!document.getElementById(POPOUT_BTN_ID)) {
+-      var pbtn = document.createElement("button");
+-      pbtn.id = POPOUT_BTN_ID;
+-      pbtn.type = "button";
+-      pbtn.textContent = "Popout Player (:4255)";
+-      pbtn.style.cssText =
+-        "position:fixed;right:138px;bottom:12px;z-index:2147483647;" +
+-        "padding:6px 10px;border-radius:6px;border:1px solid #10b981;" +
+-        "background:#064e3b;color:#d1fae5;font:bold 11px/1.2 sans-serif;" +
+-        "cursor:pointer;opacity:0.92;";
+-      pbtn.addEventListener("click", function () {
+-        pbtn.textContent = "Launching...";
+-        try {
+-          var vs = document.querySelectorAll("video");
+-          for (var i = 0; i < vs.length; i++) { vs[i].pause(); }
+-        } catch (e) {}
+-        var reqId = "ytp-" + Date.now();
+-        var done = false;
+-        var listener = function (ev) {
+-          if (done) return;
+-          try {
+-            var d = JSON.parse(String((ev && ev.detail) || "{}"));
+-            if (d.id !== reqId) return;
+-            done = true;
+-            document.removeEventListener("ofc-vidplay-response", listener, false);
+-            pbtn.textContent = d.status === 200 ? "Playing External!" : "Bridge Err (" + d.status + ")";
+-            window.setTimeout(function () { pbtn.textContent = "Popout Player (:4255)"; }, 3000);
+-          } catch (e) {}
+-        };
+-        document.addEventListener("ofc-vidplay-response", listener, false);
+-        try {
+-          var m = /[?&]v=([A-Za-z0-9_-]{11})/.exec(String(window.location.search || ""));
+-          var payload = { id: reqId, max_width: 640 };
+-          if (m) payload.v = m[1];
+-          else payload.url = String(window.location.href || "");
+-          var cev = document.createEvent("CustomEvent");
+-          cev.initCustomEvent("ofc-vidplay-request", false, false, JSON.stringify(payload));
+-          document.dispatchEvent(cev);
+-        } catch (e) {
+-          document.removeEventListener("ofc-vidplay-response", listener, false);
+-          pbtn.textContent = "Relay Err";
+-        }
+-      });
+-      document.body.appendChild(pbtn);
+-    }
++    prewarmStream();
+   }
+ 
+   function isWatchPage() {
+@@ -222,4 +347,5 @@
+       mountButton();
+     }
+   }, 2000);
++  window.setInterval(checkAutoHandoff, 3000);
+ })();
+--- a/platform/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/platform/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -458,55 +458,6 @@
+     return false;
+ }
+ 
+-static bool OfcRewriteCnnImg(const nsACString& fullPath, nsACString& outNewSpec) {
+-    const char* s = fullPath.BeginReading();
+-    size_t n = fullPath.Length();
+-    size_t wKey = n, wValStart = 0, wValEnd = 0;
+-    int wVal = 0;
+-    for (size_t i = 0; i + 3 < n; ++i) {
+-        if ((s[i] == '?' || s[i] == '&') && (s[i + 1] == 'w' || s[i + 1] == 'W') && s[i + 2] == '=') {
+-            size_t j = i + 3;
+-            int v = 0;
+-            while (j < n && s[j] >= '0' && s[j] <= '9') {
+-                if (v < 100000) v = v * 10 + (s[j] - '0');
+-                j++;
+-            }
+-            if (j > i + 3) {
+-                wKey = i + 3;
+-                wValStart = i + 3;
+-                wValEnd = j;
+-                wVal = v;
+-                break;
+-            }
+-        }
+-    }
+-    if (wKey == n || wVal <= 640) return false;
+-    nsAutoCString np;
+-    np.Append(s, wValStart);
+-    np.AppendLiteral("640");
+-    np.Append(s + wValEnd, n - wValEnd);
+-    // Optional q= rewrite -> 70
+-    const char* ns = np.BeginReading();
+-    size_t nn = np.Length();
+-    for (size_t i = 0; i + 3 < nn; ++i) {
+-        if ((ns[i] == '?' || ns[i] == '&') && (ns[i + 1] == 'q' || ns[i + 1] == 'Q') && ns[i + 2] == '=') {
+-            size_t j = i + 3;
+-            while (j < nn && ns[j] >= '0' && ns[j] <= '9') j++;
+-            if (j > i + 3) {
+-                nsAutoCString qp;
+-                qp.Append(ns, i + 3);
+-                qp.AppendLiteral("70");
+-                qp.Append(ns + j, nn - j);
+-                np = qp;
+-                break;
+-            }
+-        }
+-    }
+-    outNewSpec.AssignLiteral("https://media.cnn.com");
+-    outNewSpec.Append(np);
+-    return true;
+-}
+-
+ class OfcShieldStatsObserver final : public nsIObserver {
+ public:
+     NS_DECL_ISUPPORTS
+@@ -6316,17 +6267,6 @@
+                             ofcRedirected = true;
+                         }
+                     }
+-                }
+-            } else if (lhost.EqualsLiteral("media.cnn.com")) {
+-                nsAutoCString newSpec;
+-                if (OfcRewriteCnnImg(fullPath, newSpec)) {
+-                    nsCOMPtr<nsIURI> newURI;
+-                    if (NS_SUCCEEDED(NS_NewURI(getter_AddRefs(newURI), newSpec)) && newURI) {
+-                        if (NS_SUCCEEDED(RedirectTo(newURI))) {
+-                            __sync_fetch_and_add(&gOfcShieldCnnImgDownscaled, 1u);
+-                            ofcRedirected = true;
+-                        }
+-                    }
+                 }
+             }
+ 
+
+--- a/platform/dom/media/AudioStream.cpp
++++ b/platform/dom/media/AudioStream.cpp
+@@ -126,7 +126,32 @@
+   MOZ_ASSERT(mState == SHUTDOWN && !mCubebStream,
+              "Should've called Shutdown() before deleting an AudioStream");
+   if (mDumpFile) {
++    fflush(mDumpFile);
++    if (fseek(mDumpFile, 0, SEEK_END) == 0) {
++      long fileSize = ftell(mDumpFile);
++      if (fileSize >= 44) {
++        uint64_t rawDataSize = static_cast<uint64_t>(fileSize - 44);
++        uint32_t dataSize = rawDataSize > 0xFFFFFFDBu ? 0xFFFFFFDBu : static_cast<uint32_t>(rawDataSize);
++        uint32_t riffSize = dataSize + 36u;
++        uint8_t szBuf[4];
++        szBuf[0] = riffSize & 0xff;
++        szBuf[1] = (riffSize >> 8) & 0xff;
++        szBuf[2] = (riffSize >> 16) & 0xff;
++        szBuf[3] = (riffSize >> 24) & 0xff;
++        if (fseek(mDumpFile, 4, SEEK_SET) == 0) {
++          fwrite(szBuf, 1, 4, mDumpFile);
++        }
++        szBuf[0] = dataSize & 0xff;
++        szBuf[1] = (dataSize >> 8) & 0xff;
++        szBuf[2] = (dataSize >> 16) & 0xff;
++        szBuf[3] = (dataSize >> 24) & 0xff;
++        if (fseek(mDumpFile, 40, SEEK_SET) == 0) {
++          fwrite(szBuf, 1, 4, mDumpFile);
++        }
++      }
++    }
+     fclose(mDumpFile);
++    mDumpFile = nullptr;
+   }
+   if (mTimeStretcher) {
+     soundtouch::destroySoundTouchObj(mTimeStretcher);
+@@ -283,7 +308,15 @@
+   buf.SetLength(aSamples*2);
+   uint8_t* output = buf.Elements();
+   for (uint32_t i = 0; i < aSamples; ++i) {
+-    SetUint16LE(output + i*2, int16_t(aInput[i]*32767.0f));
++    float sample = aInput[i];
++    if (!(sample == sample)) {
++      sample = 0.0f;
++    } else if (sample > 1.0f) {
++      sample = 1.0f;
++    } else if (sample < -1.0f) {
++      sample = -1.0f;
++    }
++    SetUint16LE(output + i*2, int16_t(sample * 32767.0f));
+   }
+   fwrite(output, 2, aSamples, aFile);
+   fflush(aFile);
+
+--- a/platform/gfx/thebes/gfxMacPlatformFontList.mm
++++ b/platform/gfx/thebes/gfxMacPlatformFontList.mm
+@@ -153,13 +153,30 @@
+ 
+ #if !defined(MAC_OS_X_VERSION_10_6) || (MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_X_VERSION_10_6)
+     if (!mIsDataUserFont || mIsLocalUserFont) {
++        // OFC-Net W26: Cache rejected bitmap-only font names per process so
++        // duplicate MacOSFontEntry lookups skip synchronous ATS table queries,
++        // and gate stderr warnings behind fontlist logging.
++        static nsTHashtable<nsStringHashKey>* sRejectedBitmapFonts = nullptr;
++        if (NS_IsMainThread() && sRejectedBitmapFonts &&
++            sRejectedBitmapFonts->GetEntry(mName)) {
++            mCharacterMap = new gfxCharacterMap();
++            return NS_OK;
++        }
+         // If there is no glyf or CFF table, Harfbuzz will choke on this font.
+         // Don't bother if this is a downloaded font, though (expensive to check).
+         // See 10.4Fx issue 171.
+         if(!HasFontTable(TRUETYPE_TAG('g','l','y','f')) &&
+            !HasFontTable(TRUETYPE_TAG('C','F','F',' '))) {
+-           fprintf(stderr, "Warning: TenFourFox rejecting bitmap-only font %s.\n",
+-                     NS_ConvertUTF16toUTF8(mName).get());
++           if (NS_IsMainThread()) {
++               if (!sRejectedBitmapFonts) {
++                   sRejectedBitmapFonts = new nsTHashtable<nsStringHashKey>(32);
++               }
++               sRejectedBitmapFonts->PutEntry(mName);
++           }
++           if (LOG_FONTLIST_ENABLED()) {
++               fprintf(stderr, "Warning: TenFourFox rejecting bitmap-only font %s.\n",
++                         NS_ConvertUTF16toUTF8(mName).get());
++           }
+            mCharacterMap = new gfxCharacterMap(); // no characters
+            return NS_OK;
+         }
+@@ -691,6 +708,15 @@
+         return FindTagInTableDir(mFontTableDir, aTableTag, mFontTableDirSize);
+     }
+ 
++    // OFC-Net W26: Remember ATSFontRefs with no table directory so back-to-back
++    // HasFontTable('glyf') / HasFontTable('CFF ') calls do not re-query ATS.
++    static nsTHashtable<nsUint32HashKey>* sNoTableDirFonts = nullptr;
++    if ((!mIsDataUserFont || mIsLocalUserFont) &&
++        NS_IsMainThread() && sNoTableDirFonts &&
++        sNoTableDirFonts->GetEntry(static_cast<uint32_t>(fontRef))) {
++        return false;
++    }
++
+     ByteCount sizer;
+ 
+     if(MOZ_LIKELY(::ATSFontGetTableDirectory(fontRef, 0, NULL, &sizer) == noErr)) {
+@@ -721,6 +747,12 @@
+         return FindTagInTableDir(mFontTableDir, aTableTag, mFontTableDirSize);
+       }
+    }
++   if ((!mIsDataUserFont || mIsLocalUserFont) && NS_IsMainThread()) {
++       if (!sNoTableDirFonts) {
++           sNoTableDirFonts = new nsTHashtable<nsUint32HashKey>(32);
++       }
++       sNoTableDirFonts->PutEntry(static_cast<uint32_t>(fontRef));
++   }
+    mFontTableDirSize = 0;
+    return false;
+ #endif
+
+--- a/platform/media/libwebp/moz/cpu.cpp
++++ b/platform/media/libwebp/moz/cpu.cpp
+@@ -11,6 +11,26 @@
+ #include "mozilla/arm.h"
+ #include "mozilla/SSE.h"
+ 
++#if defined(WEBP_USE_ALTIVEC) && defined(__APPLE__)
++#include <sys/types.h>
++#include <sys/sysctl.h>
++
++static int SupportsAltiVec()
++{
++  static int sCached = -1;
++  if (sCached < 0) {
++    int has = 0;
++    size_t len = sizeof(has);
++    if (sysctlbyname("hw.optional.altivec", &has, &len, nullptr, 0) == 0 && has) {
++      sCached = 1;
++    } else {
++      sCached = 0;
++    }
++  }
++  return sCached;
++}
++#endif
++
+ static int MozCPUInfo(CPUFeature feature)
+ {
+   switch (feature) {
+@@ -36,6 +56,14 @@
+     case kMSA:
+       return 1;
+ #endif
++#if defined(WEBP_USE_ALTIVEC)
++    case kAltiVec:
++#if defined(__APPLE__)
++      return SupportsAltiVec();
++#else
++      return 1;
++#endif
++#endif
+     default:
+       return 0;
+   }
+
+--- a/platform/media/libwebp/dsp/moz.build
++++ b/platform/media/libwebp/dsp/moz.build
+@@ -29,6 +29,17 @@
+         'upsampling.c', 'yuv.c',
+     ):
+         SOURCES[f].flags += ['-O3', '-mtune=970', '-funroll-loops']
++    # OFC-Net W26: PowerISA 2.01 AltiVec decoder DSP (G4 7450 + G5 970 safe).
++    altivec_srcs = [
++        'alpha_processing_altivec.c',
++        'filters_altivec.c',
++        'upsampling_altivec.c',
++        'yuv_altivec.c',
++    ]
++    SOURCES += altivec_srcs
++    DEFINES['WEBP_HAVE_ALTIVEC'] = 1
++    for f in altivec_srcs:
++        SOURCES[f].flags += ['-O3', '-mcpu=7450', '-mtune=970', '-maltivec', '-funroll-loops']
+ 
+ if CONFIG['CPU_ARCH'] == 'arm' and CONFIG['BUILD_ARM_NEON']:
+     SOURCES += [
+
+--- a/platform/media/libwebp/dsp/dsp.h
++++ b/platform/media/libwebp/dsp/dsp.h
+@@ -148,6 +148,15 @@
+ #define WEBP_USE_MSA
+ #endif
+ 
++#if defined(__ALTIVEC__) && (defined(__ppc__) || defined(__POWERPC__)) && \
++    (!defined(HAVE_CONFIG_H) || defined(WEBP_HAVE_ALTIVEC))
++#define WEBP_USE_ALTIVEC
++#endif
++
++#if defined(WEBP_USE_ALTIVEC) && !defined(WEBP_HAVE_ALTIVEC)
++#define WEBP_HAVE_ALTIVEC
++#endif
++
+ #ifndef WEBP_DSP_OMIT_C_CODE
+ #define WEBP_DSP_OMIT_C_CODE 1
+ #endif
+@@ -257,7 +266,8 @@
+   kNEON,
+   kMIPS32,
+   kMIPSdspR2,
+-  kMSA
++  kMSA,
++  kAltiVec
+ } CPUFeature;
+ // returns true if the CPU supports the feature.
+ typedef int (*VP8CPUInfo)(CPUFeature feature);
+
+--- a/platform/media/libwebp/dsp/cpu.c
++++ b/platform/media/libwebp/dsp/cpu.c
+@@ -248,6 +248,11 @@
+ 
+ }
+ VP8CPUInfo VP8GetCPUInfo = mipsCPUInfo;
++#elif defined(WEBP_USE_ALTIVEC)
++static int altivecCPUInfo(CPUFeature feature) {
++  return (feature == kAltiVec);
++}
++VP8CPUInfo VP8GetCPUInfo = altivecCPUInfo;
+ #else
+ VP8CPUInfo VP8GetCPUInfo = NULL;
+ #endif
+
+--- a/platform/media/libwebp/dsp/yuv.c
++++ b/platform/media/libwebp/dsp/yuv.c
+@@ -74,6 +74,7 @@
+ extern void WebPInitSamplersSSE41(void);
+ extern void WebPInitSamplersMIPS32(void);
+ extern void WebPInitSamplersMIPSdspR2(void);
++extern void WebPInitSamplersAltiVec(void);
+ 
+ WEBP_DSP_INIT_FUNC(WebPInitSamplers) {
+   WebPSamplers[MODE_RGB]       = YuvToRgbRow;
+@@ -110,6 +111,11 @@
+       WebPInitSamplersMIPSdspR2();
+     }
+ #endif  // WEBP_USE_MIPS_DSP_R2
++#if defined(WEBP_USE_ALTIVEC)
++    if (VP8GetCPUInfo(kAltiVec)) {
++      WebPInitSamplersAltiVec();
++    }
++#endif  // WEBP_USE_ALTIVEC
+   }
+ }
+ 
+
+--- a/platform/media/libwebp/dsp/upsampling.c
++++ b/platform/media/libwebp/dsp/upsampling.c
+@@ -218,6 +218,7 @@
+ extern void WebPInitYUV444ConvertersMIPSdspR2(void);
+ extern void WebPInitYUV444ConvertersSSE2(void);
+ extern void WebPInitYUV444ConvertersSSE41(void);
++extern void WebPInitYUV444ConvertersAltiVec(void);
+ 
+ WEBP_DSP_INIT_FUNC(WebPInitYUV444Converters) {
+   WebPYUV444Converters[MODE_RGBA]      = WebPYuv444ToRgba_C;
+@@ -248,6 +249,11 @@
+       WebPInitYUV444ConvertersMIPSdspR2();
+     }
+ #endif
++#if defined(WEBP_USE_ALTIVEC)
++    if (VP8GetCPUInfo(kAltiVec)) {
++      WebPInitYUV444ConvertersAltiVec();
++    }
++#endif
+   }
+ }
+ 
+@@ -259,6 +265,7 @@
+ extern void WebPInitUpsamplersNEON(void);
+ extern void WebPInitUpsamplersMIPSdspR2(void);
+ extern void WebPInitUpsamplersMSA(void);
++extern void WebPInitUpsamplersAltiVec(void);
+ 
+ WEBP_DSP_INIT_FUNC(WebPInitUpsamplers) {
+ #ifdef FANCY_UPSAMPLING
+@@ -298,6 +305,11 @@
+       WebPInitUpsamplersMSA();
+     }
+ #endif
++#if defined(WEBP_USE_ALTIVEC)
++    if (VP8GetCPUInfo(kAltiVec)) {
++      WebPInitUpsamplersAltiVec();
++    }
++#endif
+   }
+ 
+ #if defined(WEBP_HAVE_NEON)
+
+--- a/platform/media/libwebp/dsp/alpha_processing.c
++++ b/platform/media/libwebp/dsp/alpha_processing.c
+@@ -429,6 +429,7 @@
+ extern void WebPInitAlphaProcessingSSE2(void);
+ extern void WebPInitAlphaProcessingSSE41(void);
+ extern void WebPInitAlphaProcessingNEON(void);
++extern void WebPInitAlphaProcessingAltiVec(void);
+ 
+ WEBP_DSP_INIT_FUNC(WebPInitAlphaProcessing) {
+   WebPMultARGBRow = WebPMultARGBRow_C;
+@@ -468,6 +469,11 @@
+       WebPInitAlphaProcessingMIPSdspR2();
+     }
+ #endif
++#if defined(WEBP_USE_ALTIVEC)
++    if (VP8GetCPUInfo(kAltiVec)) {
++      WebPInitAlphaProcessingAltiVec();
++    }
++#endif
+   }
+ 
+ #if defined(WEBP_HAVE_NEON)
+
+--- a/platform/media/libwebp/dsp/filters.c
++++ b/platform/media/libwebp/dsp/filters.c
+@@ -237,6 +237,7 @@
+ extern void VP8FiltersInitMSA(void);
+ extern void VP8FiltersInitNEON(void);
+ extern void VP8FiltersInitSSE2(void);
++extern void VP8FiltersInitAltiVec(void);
+ 
+ WEBP_DSP_INIT_FUNC(VP8FiltersInit) {
+   WebPUnfilters[WEBP_FILTER_NONE] = NULL;
+@@ -269,6 +270,11 @@
+       VP8FiltersInitMSA();
+     }
+ #endif
++#if defined(WEBP_USE_ALTIVEC)
++    if (VP8GetCPUInfo(kAltiVec)) {
++      VP8FiltersInitAltiVec();
++    }
++#endif
+   }
+ 
+ #if defined(WEBP_HAVE_NEON)
+
+--- a/platform/media/libwebp/dsp/dec.c
++++ b/platform/media/libwebp/dsp/dec.c
+@@ -740,6 +740,7 @@
+ extern void VP8DspInitMIPS32(void);
+ extern void VP8DspInitMIPSdspR2(void);
+ extern void VP8DspInitMSA(void);
++extern void VP8DspInitAltiVec(void);
+ 
+ WEBP_DSP_INIT_FUNC(VP8DspInit) {
+   VP8InitClipTables();
+@@ -832,6 +833,11 @@
+       VP8DspInitMSA();
+     }
+ #endif
++#if defined(WEBP_USE_ALTIVEC)
++    if (VP8GetCPUInfo(kAltiVec)) {
++      VP8DspInitAltiVec();
++    }
++#endif
+   }
+ 
+ #if defined(WEBP_HAVE_NEON)
+
+--- /dev/null
++++ b/platform/media/libwebp/dsp/altivec_common.h
+@@ -0,0 +1,150 @@
++// Copyright 2026 OFC-Net Contributors.
++// PowerISA 2.01 AltiVec helpers (G4 7450 + G5 970 safe, Big-Endian, pure C).
++// NEVER include this header from C++ files.
++
++#ifndef WEBP_DSP_ALTIVEC_COMMON_H_
++#define WEBP_DSP_ALTIVEC_COMMON_H_
++
++#include "../dsp/dsp.h"
++
++#if defined(__ALTIVEC__) && (defined(__ppc__) || defined(__POWERPC__)) && \
++    (!defined(HAVE_CONFIG_H) || defined(WEBP_HAVE_ALTIVEC))
++
++#include <altivec.h>
++#include <string.h>
++
++#define WEBP_ALTIVEC_ENABLED 1
++
++static WEBP_INLINE vector unsigned char LoadUnaligned16(const uint8_t* p) {
++  const vector unsigned char lo = vec_ld(0, p);
++  const vector unsigned char hi = vec_ld(15, p);
++  const vector unsigned char mask = vec_lvsl(0, p);
++  return vec_perm(lo, hi, mask);
++}
++
++static WEBP_INLINE void Store16(uint8_t* dst, vector unsigned char v) {
++  if (((uintptr_t)dst & 15u) == 0u) {
++    vec_st(v, 0, dst);
++  } else {
++    uint8_t tmp[16] __attribute__((aligned(16)));
++    vec_st(v, 0, tmp);
++    memcpy(dst, tmp, 16);
++  }
++}
++
++static WEBP_INLINE vector unsigned char AbsDiffU8(vector unsigned char a,
++                                                  vector unsigned char b) {
++  return vec_sub(vec_max(a, b), vec_min(a, b));
++}
++
++static WEBP_INLINE void Yuv8ToRgb8AltiVec(
++    vector unsigned short y16,
++    vector unsigned short u16,
++    vector unsigned short v16,
++    vector unsigned char* out_r,
++    vector unsigned char* out_g,
++    vector unsigned char* out_b) {
++  const vector unsigned short kY   = { 19077, 19077, 19077, 19077, 19077, 19077, 19077, 19077 };
++  const vector unsigned short kVR  = { 26149, 26149, 26149, 26149, 26149, 26149, 26149, 26149 };
++  const vector unsigned short kUG  = {  6419,  6419,  6419,  6419,  6419,  6419,  6419,  6419 };
++  const vector unsigned short kVG  = { 13320, 13320, 13320, 13320, 13320, 13320, 13320, 13320 };
++  const vector unsigned short kUB  = { 33050, 33050, 33050, 33050, 33050, 33050, 33050, 33050 };
++  const vector unsigned int kSh8   = { 8, 8, 8, 8 };
++  const vector unsigned int kSh6   = { 6, 6, 6, 6 };
++  const vector signed int kOffR    = { -14234, -14234, -14234, -14234 };
++  const vector signed int kOffG    = {   8708,   8708,   8708,   8708 };
++  const vector signed int kOffB    = { -17685, -17685, -17685, -17685 };
++
++  const vector signed int ye = (vector signed int)vec_sr(vec_mule(y16, kY), kSh8);
++  const vector signed int yo = (vector signed int)vec_sr(vec_mulo(y16, kY), kSh8);
++
++  const vector signed int ue_g = (vector signed int)vec_sr(vec_mule(u16, kUG), kSh8);
++  const vector signed int uo_g = (vector signed int)vec_sr(vec_mulo(u16, kUG), kSh8);
++  const vector signed int ue_b = (vector signed int)vec_sr(vec_mule(u16, kUB), kSh8);
++  const vector signed int uo_b = (vector signed int)vec_sr(vec_mulo(u16, kUB), kSh8);
++
++  const vector signed int ve_r = (vector signed int)vec_sr(vec_mule(v16, kVR), kSh8);
++  const vector signed int vo_r = (vector signed int)vec_sr(vec_mulo(v16, kVR), kSh8);
++  const vector signed int ve_g = (vector signed int)vec_sr(vec_mule(v16, kVG), kSh8);
++  const vector signed int vo_g = (vector signed int)vec_sr(vec_mulo(v16, kVG), kSh8);
++
++  const vector signed int re = vec_sra(vec_add(vec_add(ye, ve_r), kOffR), kSh6);
++  const vector signed int ro = vec_sra(vec_add(vec_add(yo, vo_r), kOffR), kSh6);
++  const vector signed int ge = vec_sra(vec_add(vec_sub(vec_sub(ye, ue_g), ve_g), kOffG), kSh6);
++  const vector signed int go = vec_sra(vec_add(vec_sub(vec_sub(yo, uo_g), vo_g), kOffG), kSh6);
++  const vector signed int be = vec_sra(vec_add(vec_add(ye, ue_b), kOffB), kSh6);
++  const vector signed int bo = vec_sra(vec_add(vec_add(yo, uo_b), kOffB), kSh6);
++
++  const vector signed short r16 = vec_packs(vec_mergeh(re, ro), vec_mergel(re, ro));
++  const vector signed short g16 = vec_packs(vec_mergeh(ge, go), vec_mergel(ge, go));
++  const vector signed short b16 = vec_packs(vec_mergeh(be, bo), vec_mergel(be, bo));
++
++  *out_r = vec_packsu(r16, r16);
++  *out_g = vec_packsu(g16, g16);
++  *out_b = vec_packsu(b16, b16);
++}
++
++static WEBP_INLINE void Yuv420Pair8ToRgb8AltiVec(
++    vector unsigned short y16,
++    vector unsigned short u4_16,
++    vector unsigned short v4_16,
++    vector unsigned char* out_r,
++    vector unsigned char* out_g,
++    vector unsigned char* out_b) {
++  const vector unsigned short kY   = { 19077, 19077, 19077, 19077, 19077, 19077, 19077, 19077 };
++  const vector unsigned short kVR  = { 26149, 26149, 26149, 26149, 26149, 26149, 26149, 26149 };
++  const vector unsigned short kUG  = {  6419,  6419,  6419,  6419,  6419,  6419,  6419,  6419 };
++  const vector unsigned short kVG  = { 13320, 13320, 13320, 13320, 13320, 13320, 13320, 13320 };
++  const vector unsigned short kUB  = { 33050, 33050, 33050, 33050, 33050, 33050, 33050, 33050 };
++  const vector unsigned int kSh8   = { 8, 8, 8, 8 };
++  const vector unsigned int kSh6   = { 6, 6, 6, 6 };
++  const vector signed int kOffR    = { -14234, -14234, -14234, -14234 };
++  const vector signed int kOffG    = {   8708,   8708,   8708,   8708 };
++  const vector signed int kOffB    = { -17685, -17685, -17685, -17685 };
++
++  const vector signed int ye = (vector signed int)vec_sr(vec_mule(y16, kY), kSh8);
++  const vector signed int yo = (vector signed int)vec_sr(vec_mulo(y16, kY), kSh8);
++
++  const vector signed int cr = vec_add((vector signed int)vec_sr(vec_mule(v4_16, kVR), kSh8), kOffR);
++  const vector signed int cg = vec_sub(
++      kOffG,
++      vec_add((vector signed int)vec_sr(vec_mule(u4_16, kUG), kSh8),
++              (vector signed int)vec_sr(vec_mule(v4_16, kVG), kSh8)));
++  const vector signed int cb = vec_add((vector signed int)vec_sr(vec_mule(u4_16, kUB), kSh8), kOffB);
++
++  const vector signed int re = vec_sra(vec_add(ye, cr), kSh6);
++  const vector signed int ro = vec_sra(vec_add(yo, cr), kSh6);
++  const vector signed int ge = vec_sra(vec_add(ye, cg), kSh6);
++  const vector signed int go = vec_sra(vec_add(yo, cg), kSh6);
++  const vector signed int be = vec_sra(vec_add(ye, cb), kSh6);
++  const vector signed int bo = vec_sra(vec_add(yo, cb), kSh6);
++
++  const vector signed short r16 = vec_packs(vec_mergeh(re, ro), vec_mergel(re, ro));
++  const vector signed short g16 = vec_packs(vec_mergeh(ge, go), vec_mergel(ge, go));
++  const vector signed short b16 = vec_packs(vec_mergeh(be, bo), vec_mergel(be, bo));
++
++  *out_r = vec_packsu(r16, r16);
++  *out_g = vec_packsu(g16, g16);
++  *out_b = vec_packsu(b16, b16);
++}
++
++static WEBP_INLINE void Store8x4Pixels(uint8_t* dst,
++                                       vector unsigned char c0,
++                                       vector unsigned char c1,
++                                       vector unsigned char c2,
++                                       vector unsigned char c3) {
++  const vector unsigned char c01 = vec_mergeh(c0, c1);
++  const vector unsigned char c23 = vec_mergeh(c2, c3);
++  const vector unsigned char p03 = (vector unsigned char)vec_mergeh(
++      (vector unsigned short)c01, (vector unsigned short)c23);
++  const vector unsigned char p47 = (vector unsigned char)vec_mergel(
++      (vector unsigned short)c01, (vector unsigned short)c23);
++  Store16(dst +  0, p03);
++  Store16(dst + 16, p47);
++}
++
++#else
++#define WEBP_ALTIVEC_ENABLED 0
++#endif
++
++#endif  // WEBP_DSP_ALTIVEC_COMMON_H_
+
+--- /dev/null
++++ b/platform/media/libwebp/dsp/yuv_altivec.c
+@@ -0,0 +1,247 @@
++// Copyright 2026 OFC-Net Contributors.
++// PowerISA 2.01 AltiVec YUV->RGB samplers (bit-exact with yuv.c).
++
++#include "./altivec_common.h"
++#include "./yuv.h"
++
++#if WEBP_ALTIVEC_ENABLED
++
++static WEBP_INLINE vector unsigned short LoadU8ToU16_8(const uint8_t* p) {
++  const vector unsigned char zero = vec_splat_u8(0);
++  uint8_t tmp[16] __attribute__((aligned(16)));
++  memcpy(tmp, p, 8);
++  const vector unsigned char v8 = vec_ld(0, tmp);
++  return (vector unsigned short)vec_mergeh(zero, v8);
++}
++
++static WEBP_INLINE vector unsigned short LoadU8PairToU16_8(const uint8_t* p) {
++  const vector unsigned char zero = vec_splat_u8(0);
++  uint8_t tmp[16] __attribute__((aligned(16)));
++  memcpy(tmp, p, 4);
++  const vector unsigned char v8 = vec_ld(0, tmp);
++  const vector unsigned char dup = vec_mergeh(v8, v8);
++  return (vector unsigned short)vec_mergeh(zero, dup);
++}
++
++static void YuvToRgbaRow_Altivec(const uint8_t* y,
++                                 const uint8_t* u, const uint8_t* v,
++                                 uint8_t* dst, int len) {
++  const vector unsigned char alpha = (vector unsigned char)vec_splat_s8(-1);
++  int i = 0;
++  for (; i + 8 <= len; i += 8) {
++    vector unsigned char r8, g8, b8;
++    const vector unsigned short y16 = LoadU8ToU16_8(y + i);
++    const vector unsigned short u16 = LoadU8PairToU16_8(u + (i >> 1));
++    const vector unsigned short v16 = LoadU8PairToU16_8(v + (i >> 1));
++    Yuv420Pair8ToRgb8AltiVec(y16, u16, v16, &r8, &g8, &b8);
++    Store8x4Pixels(dst + i * 4, r8, g8, b8, alpha);
++  }
++  while (i + 2 <= len) {
++    const uint8_t cu = u[i >> 1], cv = v[i >> 1];
++    VP8YuvToRgba(y[i],     cu, cv, dst + i * 4);
++    VP8YuvToRgba(y[i + 1], cu, cv, dst + (i + 1) * 4);
++    i += 2;
++  }
++  if (i < len) {
++    VP8YuvToRgba(y[i], u[i >> 1], v[i >> 1], dst + i * 4);
++  }
++}
++
++static void YuvToBgraRow_Altivec(const uint8_t* y,
++                                 const uint8_t* u, const uint8_t* v,
++                                 uint8_t* dst, int len) {
++  const vector unsigned char alpha = (vector unsigned char)vec_splat_s8(-1);
++  int i = 0;
++  for (; i + 8 <= len; i += 8) {
++    vector unsigned char r8, g8, b8;
++    const vector unsigned short y16 = LoadU8ToU16_8(y + i);
++    const vector unsigned short u16 = LoadU8PairToU16_8(u + (i >> 1));
++    const vector unsigned short v16 = LoadU8PairToU16_8(v + (i >> 1));
++    Yuv420Pair8ToRgb8AltiVec(y16, u16, v16, &r8, &g8, &b8);
++    Store8x4Pixels(dst + i * 4, b8, g8, r8, alpha);
++  }
++  while (i + 2 <= len) {
++    const uint8_t cu = u[i >> 1], cv = v[i >> 1];
++    VP8YuvToBgra(y[i],     cu, cv, dst + i * 4);
++    VP8YuvToBgra(y[i + 1], cu, cv, dst + (i + 1) * 4);
++    i += 2;
++  }
++  if (i < len) {
++    VP8YuvToBgra(y[i], u[i >> 1], v[i >> 1], dst + i * 4);
++  }
++}
++
++static void YuvToArgbRow_Altivec(const uint8_t* y,
++                                 const uint8_t* u, const uint8_t* v,
++                                 uint8_t* dst, int len) {
++  const vector unsigned char alpha = (vector unsigned char)vec_splat_s8(-1);
++  int i = 0;
++  for (; i + 8 <= len; i += 8) {
++    vector unsigned char r8, g8, b8;
++    const vector unsigned short y16 = LoadU8ToU16_8(y + i);
++    const vector unsigned short u16 = LoadU8PairToU16_8(u + (i >> 1));
++    const vector unsigned short v16 = LoadU8PairToU16_8(v + (i >> 1));
++    Yuv420Pair8ToRgb8AltiVec(y16, u16, v16, &r8, &g8, &b8);
++    Store8x4Pixels(dst + i * 4, alpha, r8, g8, b8);
++  }
++  while (i + 2 <= len) {
++    const uint8_t cu = u[i >> 1], cv = v[i >> 1];
++    VP8YuvToArgb(y[i],     cu, cv, dst + i * 4);
++    VP8YuvToArgb(y[i + 1], cu, cv, dst + (i + 1) * 4);
++    i += 2;
++  }
++  if (i < len) {
++    VP8YuvToArgb(y[i], u[i >> 1], v[i >> 1], dst + i * 4);
++  }
++}
++
++static void YuvToRgbRow_Altivec(const uint8_t* y,
++                                const uint8_t* u, const uint8_t* v,
++                                uint8_t* dst, int len) {
++  int i = 0;
++  for (; i + 8 <= len; i += 8) {
++    uint8_t rbuf[16] __attribute__((aligned(16)));
++    uint8_t gbuf[16] __attribute__((aligned(16)));
++    uint8_t bbuf[16] __attribute__((aligned(16)));
++    vector unsigned char r8, g8, b8;
++    int k;
++    const vector unsigned short y16 = LoadU8ToU16_8(y + i);
++    const vector unsigned short u16 = LoadU8PairToU16_8(u + (i >> 1));
++    const vector unsigned short v16 = LoadU8PairToU16_8(v + (i >> 1));
++    Yuv420Pair8ToRgb8AltiVec(y16, u16, v16, &r8, &g8, &b8);
++    vec_st(r8, 0, rbuf);
++    vec_st(g8, 0, gbuf);
++    vec_st(b8, 0, bbuf);
++    for (k = 0; k < 8; ++k) {
++      dst[(i + k) * 3 + 0] = rbuf[k];
++      dst[(i + k) * 3 + 1] = gbuf[k];
++      dst[(i + k) * 3 + 2] = bbuf[k];
++    }
++  }
++  while (i + 2 <= len) {
++    const uint8_t cu = u[i >> 1], cv = v[i >> 1];
++    VP8YuvToRgb(y[i],     cu, cv, dst + i * 3);
++    VP8YuvToRgb(y[i + 1], cu, cv, dst + (i + 1) * 3);
++    i += 2;
++  }
++  if (i < len) {
++    VP8YuvToRgb(y[i], u[i >> 1], v[i >> 1], dst + i * 3);
++  }
++}
++
++static void YuvToBgrRow_Altivec(const uint8_t* y,
++                                const uint8_t* u, const uint8_t* v,
++                                uint8_t* dst, int len) {
++  int i = 0;
++  for (; i + 8 <= len; i += 8) {
++    uint8_t rbuf[16] __attribute__((aligned(16)));
++    uint8_t gbuf[16] __attribute__((aligned(16)));
++    uint8_t bbuf[16] __attribute__((aligned(16)));
++    vector unsigned char r8, g8, b8;
++    int k;
++    const vector unsigned short y16 = LoadU8ToU16_8(y + i);
++    const vector unsigned short u16 = LoadU8PairToU16_8(u + (i >> 1));
++    const vector unsigned short v16 = LoadU8PairToU16_8(v + (i >> 1));
++    Yuv420Pair8ToRgb8AltiVec(y16, u16, v16, &r8, &g8, &b8);
++    vec_st(r8, 0, rbuf);
++    vec_st(g8, 0, gbuf);
++    vec_st(b8, 0, bbuf);
++    for (k = 0; k < 8; ++k) {
++      dst[(i + k) * 3 + 0] = bbuf[k];
++      dst[(i + k) * 3 + 1] = gbuf[k];
++      dst[(i + k) * 3 + 2] = rbuf[k];
++    }
++  }
++  while (i + 2 <= len) {
++    const uint8_t cu = u[i >> 1], cv = v[i >> 1];
++    VP8YuvToBgr(y[i],     cu, cv, dst + i * 3);
++    VP8YuvToBgr(y[i + 1], cu, cv, dst + (i + 1) * 3);
++    i += 2;
++  }
++  if (i < len) {
++    VP8YuvToBgr(y[i], u[i >> 1], v[i >> 1], dst + i * 3);
++  }
++}
++
++void WebPInitSamplersAltiVec(void) {
++  WebPSamplers[MODE_RGBA] = YuvToRgbaRow_Altivec;
++  WebPSamplers[MODE_BGRA] = YuvToBgraRow_Altivec;
++  WebPSamplers[MODE_ARGB] = YuvToArgbRow_Altivec;
++  WebPSamplers[MODE_rgbA] = YuvToRgbaRow_Altivec;
++  WebPSamplers[MODE_bgrA] = YuvToBgraRow_Altivec;
++  WebPSamplers[MODE_Argb] = YuvToArgbRow_Altivec;
++#if !defined(WEBP_REDUCE_CSP)
++  WebPSamplers[MODE_RGB]  = YuvToRgbRow_Altivec;
++  WebPSamplers[MODE_BGR]  = YuvToBgrRow_Altivec;
++#endif
++}
++
++static void Yuv444ToRgba_Altivec(const uint8_t* y,
++                                 const uint8_t* u, const uint8_t* v,
++                                 uint8_t* dst, int len) {
++  const vector unsigned char alpha = (vector unsigned char)vec_splat_s8(-1);
++  int i = 0;
++  for (; i + 8 <= len; i += 8) {
++    vector unsigned char r8, g8, b8;
++    Yuv8ToRgb8AltiVec(LoadU8ToU16_8(y + i),
++                      LoadU8ToU16_8(u + i),
++                      LoadU8ToU16_8(v + i),
++                      &r8, &g8, &b8);
++    Store8x4Pixels(dst + i * 4, r8, g8, b8, alpha);
++  }
++  for (; i < len; ++i) {
++    VP8YuvToRgba(y[i], u[i], v[i], dst + i * 4);
++  }
++}
++
++static void Yuv444ToBgra_Altivec(const uint8_t* y,
++                                 const uint8_t* u, const uint8_t* v,
++                                 uint8_t* dst, int len) {
++  const vector unsigned char alpha = (vector unsigned char)vec_splat_s8(-1);
++  int i = 0;
++  for (; i + 8 <= len; i += 8) {
++    vector unsigned char r8, g8, b8;
++    Yuv8ToRgb8AltiVec(LoadU8ToU16_8(y + i),
++                      LoadU8ToU16_8(u + i),
++                      LoadU8ToU16_8(v + i),
++                      &r8, &g8, &b8);
++    Store8x4Pixels(dst + i * 4, b8, g8, r8, alpha);
++  }
++  for (; i < len; ++i) {
++    VP8YuvToBgra(y[i], u[i], v[i], dst + i * 4);
++  }
++}
++
++static void Yuv444ToArgb_Altivec(const uint8_t* y,
++                                 const uint8_t* u, const uint8_t* v,
++                                 uint8_t* dst, int len) {
++  const vector unsigned char alpha = (vector unsigned char)vec_splat_s8(-1);
++  int i = 0;
++  for (; i + 8 <= len; i += 8) {
++    vector unsigned char r8, g8, b8;
++    Yuv8ToRgb8AltiVec(LoadU8ToU16_8(y + i),
++                      LoadU8ToU16_8(u + i),
++                      LoadU8ToU16_8(v + i),
++                      &r8, &g8, &b8);
++    Store8x4Pixels(dst + i * 4, alpha, r8, g8, b8);
++  }
++  for (; i < len; ++i) {
++    VP8YuvToArgb(y[i], u[i], v[i], dst + i * 4);
++  }
++}
++
++void WebPInitYUV444ConvertersAltiVec(void) {
++  WebPYUV444Converters[MODE_RGBA] = Yuv444ToRgba_Altivec;
++  WebPYUV444Converters[MODE_BGRA] = Yuv444ToBgra_Altivec;
++  WebPYUV444Converters[MODE_rgbA] = Yuv444ToRgba_Altivec;
++  WebPYUV444Converters[MODE_bgrA] = Yuv444ToBgra_Altivec;
++#if !defined(WEBP_REDUCE_CSP)
++  WebPYUV444Converters[MODE_ARGB] = Yuv444ToArgb_Altivec;
++  WebPYUV444Converters[MODE_Argb] = Yuv444ToArgb_Altivec;
++#endif
++}
++
++#else
++WEBP_DSP_INIT_STUB(WebPInitSamplersAltiVec)
++WEBP_DSP_INIT_STUB(WebPInitYUV444ConvertersAltiVec)
++#endif
+
+--- /dev/null
++++ b/platform/media/libwebp/dsp/upsampling_altivec.c
+@@ -0,0 +1,170 @@
++// Copyright 2026 OFC-Net Contributors.
++// PowerISA 2.01 AltiVec fancy 4:2:0 upsamplers (bit-exact with upsampling.c).
++
++#include "./altivec_common.h"
++#include "./yuv.h"
++
++#if WEBP_ALTIVEC_ENABLED && defined(FANCY_UPSAMPLING)
++
++#include <assert.h>
++
++static WEBP_INLINE void Upsample8Chroma(
++    const uint8_t* top_c, const uint8_t* cur_c,
++    vector unsigned short* top_out0, vector unsigned short* top_out1,
++    vector unsigned short* bot_out0, vector unsigned short* bot_out1) {
++  const vector unsigned char zero = vec_splat_u8(0);
++  const vector unsigned short k8 = { 8, 8, 8, 8, 8, 8, 8, 8 };
++  const vector unsigned short kSh1 = { 1, 1, 1, 1, 1, 1, 1, 1 };
++  const vector unsigned short kSh3 = { 3, 3, 3, 3, 3, 3, 3, 3 };
++  uint8_t top_buf[16] __attribute__((aligned(16)));
++  uint8_t cur_buf[16] __attribute__((aligned(16)));
++  // Copy exactly 9 bytes (never reads past end of row buffer).
++  memcpy(top_buf, top_c, 9);
++  memcpy(cur_buf, cur_c, 9);
++  const vector unsigned char top_raw = vec_ld(0, top_buf);
++  const vector unsigned char cur_raw = vec_ld(0, cur_buf);
++  const vector unsigned char kShift1 = {
++    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0
++  };
++  const vector unsigned char top_raw1 = vec_perm(top_raw, top_raw, kShift1);
++  const vector unsigned char cur_raw1 = vec_perm(cur_raw, cur_raw, kShift1);
++
++  const vector unsigned short tl = (vector unsigned short)vec_mergeh(zero, top_raw);
++  const vector unsigned short t  = (vector unsigned short)vec_mergeh(zero, top_raw1);
++  const vector unsigned short l  = (vector unsigned short)vec_mergeh(zero, cur_raw);
++  const vector unsigned short c  = (vector unsigned short)vec_mergeh(zero, cur_raw1);
++
++  const vector unsigned short tl_c = vec_add(tl, c);
++  const vector unsigned short t_l  = vec_add(t, l);
++  const vector unsigned short avg  = vec_add(vec_add(tl_c, t_l), k8);
++  const vector unsigned short diag_12 = vec_sr(vec_add(avg, vec_sl(t_l,  kSh1)), kSh3);
++  const vector unsigned short diag_03 = vec_sr(vec_add(avg, vec_sl(tl_c, kSh1)), kSh3);
++
++  const vector unsigned short tu0 = vec_sr(vec_add(diag_12, tl), kSh1);
++  const vector unsigned short tu1 = vec_sr(vec_add(diag_03, t),  kSh1);
++  const vector unsigned short bu0 = vec_sr(vec_add(diag_03, l),  kSh1);
++  const vector unsigned short bu1 = vec_sr(vec_add(diag_12, c),  kSh1);
++
++  *top_out0 = vec_mergeh(tu0, tu1);
++  *top_out1 = vec_mergel(tu0, tu1);
++  *bot_out0 = vec_mergeh(bu0, bu1);
++  *bot_out1 = vec_mergel(bu0, bu1);
++}
++
++static WEBP_INLINE void ConvertAndStore16(
++    const uint8_t* y, vector unsigned short u0, vector unsigned short v0,
++    vector unsigned short u1, vector unsigned short v1,
++    uint8_t* dst, int mode) {
++  const vector unsigned char zero = vec_splat_u8(0);
++  const vector unsigned char alpha = (vector unsigned char)vec_splat_s8(-1);
++  const vector unsigned char y_raw = LoadUnaligned16(y);
++  const vector unsigned short y0 = (vector unsigned short)vec_mergeh(zero, y_raw);
++  const vector unsigned short y1 = (vector unsigned short)vec_mergel(zero, y_raw);
++  vector unsigned char r0, g0, b0, r1, g1, b1;
++  Yuv8ToRgb8AltiVec(y0, u0, v0, &r0, &g0, &b0);
++  Yuv8ToRgb8AltiVec(y1, u1, v1, &r1, &g1, &b1);
++  if (mode == 0) {
++    Store8x4Pixels(dst +  0, r0, g0, b0, alpha);
++    Store8x4Pixels(dst + 32, r1, g1, b1, alpha);
++  } else if (mode == 1) {
++    Store8x4Pixels(dst +  0, b0, g0, r0, alpha);
++    Store8x4Pixels(dst + 32, b1, g1, r1, alpha);
++  } else {
++    Store8x4Pixels(dst +  0, alpha, r0, g0, b0);
++    Store8x4Pixels(dst + 32, alpha, r1, g1, b1);
++  }
++}
++
++#define LOAD_UV(u, v) ((u) | ((v) << 16))
++
++#define DEFINE_UPSAMPLE_ALTIVEC(NAME, SCALAR_FN, MODE_ID)                      \
++static void NAME(const uint8_t* top_y, const uint8_t* bottom_y,                \
++                 const uint8_t* top_u, const uint8_t* top_v,                   \
++                 const uint8_t* cur_u, const uint8_t* cur_v,                   \
++                 uint8_t* top_dst, uint8_t* bottom_dst, int len) {             \
++  const int last_pixel_pair = (len - 1) >> 1;                                  \
++  int x = 1;                                                                   \
++  assert(top_y != NULL);                                                       \
++  {                                                                            \
++    const uint32_t tl_uv = LOAD_UV(top_u[0], top_v[0]);                        \
++    const uint32_t l_uv  = LOAD_UV(cur_u[0], cur_v[0]);                        \
++    const uint32_t uv0 = (3 * tl_uv + l_uv + 0x00020002u) >> 2;                \
++    SCALAR_FN(top_y[0], uv0 & 0xff, uv0 >> 16, top_dst);                       \
++    if (bottom_y != NULL) {                                                    \
++      const uint32_t buv0 = (3 * l_uv + tl_uv + 0x00020002u) >> 2;             \
++      SCALAR_FN(bottom_y[0], buv0 & 0xff, buv0 >> 16, bottom_dst);             \
++    }                                                                          \
++  }                                                                            \
++  for (; x + 7 <= last_pixel_pair; x += 8) {                                   \
++    vector unsigned short tu0, tu1, bu0, bu1, tv0, tv1, bv0, bv1;              \
++    Upsample8Chroma(top_u + x - 1, cur_u + x - 1, &tu0, &tu1, &bu0, &bu1);     \
++    Upsample8Chroma(top_v + x - 1, cur_v + x - 1, &tv0, &tv1, &bv0, &bv1);     \
++    ConvertAndStore16(top_y + 2 * x - 1, tu0, tv0, tu1, tv1,                   \
++                      top_dst + (2 * x - 1) * 4, (MODE_ID));                   \
++    if (bottom_y != NULL) {                                                    \
++      ConvertAndStore16(bottom_y + 2 * x - 1, bu0, bv0, bu1, bv1,              \
++                        bottom_dst + (2 * x - 1) * 4, (MODE_ID));              \
++    }                                                                          \
++  }                                                                            \
++  {                                                                            \
++    uint32_t tl_uv = LOAD_UV(top_u[x - 1], top_v[x - 1]);                      \
++    uint32_t l_uv  = LOAD_UV(cur_u[x - 1], cur_v[x - 1]);                      \
++    for (; x <= last_pixel_pair; ++x) {                                        \
++      const uint32_t t_uv = LOAD_UV(top_u[x], top_v[x]);                       \
++      const uint32_t uv   = LOAD_UV(cur_u[x], cur_v[x]);                       \
++      const uint32_t avg = tl_uv + t_uv + l_uv + uv + 0x00080008u;             \
++      const uint32_t diag_12 = (avg + 2 * (t_uv + l_uv)) >> 3;                 \
++      const uint32_t diag_03 = (avg + 2 * (tl_uv + uv)) >> 3;                  \
++      {                                                                        \
++        const uint32_t uv0 = (diag_12 + tl_uv) >> 1;                           \
++        const uint32_t uv1 = (diag_03 + t_uv) >> 1;                            \
++        SCALAR_FN(top_y[2 * x - 1], uv0 & 0xff, uv0 >> 16,                     \
++                  top_dst + (2 * x - 1) * 4);                                  \
++        SCALAR_FN(top_y[2 * x + 0], uv1 & 0xff, uv1 >> 16,                     \
++                  top_dst + (2 * x + 0) * 4);                                  \
++      }                                                                        \
++      if (bottom_y != NULL) {                                                  \
++        const uint32_t uv0 = (diag_03 + l_uv) >> 1;                            \
++        const uint32_t uv1 = (diag_12 + uv) >> 1;                              \
++        SCALAR_FN(bottom_y[2 * x - 1], uv0 & 0xff, uv0 >> 16,                  \
++                  bottom_dst + (2 * x - 1) * 4);                               \
++        SCALAR_FN(bottom_y[2 * x + 0], uv1 & 0xff, uv1 >> 16,                  \
++                  bottom_dst + (2 * x + 0) * 4);                               \
++      }                                                                        \
++      tl_uv = t_uv;                                                            \
++      l_uv = uv;                                                               \
++    }                                                                          \
++    if (!(len & 1)) {                                                          \
++      const uint32_t uv0 = (3 * tl_uv + l_uv + 0x00020002u) >> 2;              \
++      SCALAR_FN(top_y[len - 1], uv0 & 0xff, uv0 >> 16,                         \
++                top_dst + (len - 1) * 4);                                      \
++      if (bottom_y != NULL) {                                                  \
++        const uint32_t buv0 = (3 * l_uv + tl_uv + 0x00020002u) >> 2;           \
++        SCALAR_FN(bottom_y[len - 1], buv0 & 0xff, buv0 >> 16,                  \
++                  bottom_dst + (len - 1) * 4);                                 \
++      }                                                                        \
++    }                                                                          \
++  }                                                                            \
++}
++
++DEFINE_UPSAMPLE_ALTIVEC(UpsampleRgbaLinePair_Altivec, VP8YuvToRgba, 0)
++DEFINE_UPSAMPLE_ALTIVEC(UpsampleBgraLinePair_Altivec, VP8YuvToBgra, 1)
++DEFINE_UPSAMPLE_ALTIVEC(UpsampleArgbLinePair_Altivec, VP8YuvToArgb, 2)
++
++#undef DEFINE_UPSAMPLE_ALTIVEC
++#undef LOAD_UV
++
++void WebPInitUpsamplersAltiVec(void) {
++  WebPUpsamplers[MODE_RGBA] = UpsampleRgbaLinePair_Altivec;
++  WebPUpsamplers[MODE_BGRA] = UpsampleBgraLinePair_Altivec;
++  WebPUpsamplers[MODE_rgbA] = UpsampleRgbaLinePair_Altivec;
++  WebPUpsamplers[MODE_bgrA] = UpsampleBgraLinePair_Altivec;
++#if !defined(WEBP_REDUCE_CSP)
++  WebPUpsamplers[MODE_ARGB] = UpsampleArgbLinePair_Altivec;
++  WebPUpsamplers[MODE_Argb] = UpsampleArgbLinePair_Altivec;
++#endif
++}
++
++#else
++WEBP_DSP_INIT_STUB(WebPInitUpsamplersAltiVec)
++#endif
+
+--- /dev/null
++++ b/platform/media/libwebp/dsp/alpha_processing_altivec.c
+@@ -0,0 +1,181 @@
++// Copyright 2026 OFC-Net Contributors.
++// PowerISA 2.01 AltiVec alpha processing (bit-exact with alpha_processing.c).
++
++#include "./altivec_common.h"
++
++#if WEBP_ALTIVEC_ENABLED
++
++// Bit-exact for ALL 65,536 (x, a) in [0..255]x[0..255]:
++//   ((x * a * 32897U) >> 23) == (((x * a) + ((x * a) >> 8) + 1) >> 8)
++static WEBP_INLINE vector unsigned short PremultU16(vector unsigned short p) {
++  const vector unsigned short k1 = vec_splat_u16(1);
++  const vector unsigned short k8 = vec_splat_u16(8);
++  return vec_sr(vec_add(vec_add(p, vec_sr(p, k8)), k1), k8);
++}
++
++static void ApplyAlphaMultiply_Altivec(uint8_t* rgba, int alpha_first,
++                                       int w, int h, int stride) {
++  const vector unsigned char perm_first = {
++    0, 0, 0, 0,  4, 4, 4, 4,  8, 8, 8, 8,  12, 12, 12, 12
++  };
++  const vector unsigned char perm_last = {
++    3, 3, 3, 3,  7, 7, 7, 7,  11, 11, 11, 11,  15, 15, 15, 15
++  };
++  const vector unsigned char keep_first = {
++    0xff, 0, 0, 0,  0xff, 0, 0, 0,  0xff, 0, 0, 0,  0xff, 0, 0, 0
++  };
++  const vector unsigned char keep_last = {
++    0, 0, 0, 0xff,  0, 0, 0, 0xff,  0, 0, 0, 0xff,  0, 0, 0, 0xff
++  };
++  const vector unsigned char a_perm = alpha_first ? perm_first : perm_last;
++  const vector unsigned char a_keep = alpha_first ? keep_first : keep_last;
++
++  while (h-- > 0) {
++    uint8_t* row = rgba;
++    int i = 0;
++    for (; i + 4 <= w; i += 4) {
++      const vector unsigned char px = LoadUnaligned16(row + i * 4);
++      const vector unsigned char av = vec_perm(px, px, a_perm);
++      const vector unsigned short pe = PremultU16(vec_mule(px, av));
++      const vector unsigned short po = PremultU16(vec_mulo(px, av));
++      const vector unsigned char pe8 = vec_pack(pe, pe);
++      const vector unsigned char po8 = vec_pack(po, po);
++      const vector unsigned char mul = vec_mergeh(pe8, po8);
++      const vector unsigned char out = vec_sel(mul, px, a_keep);
++      Store16(row + i * 4, out);
++    }
++    for (; i < w; ++i) {
++      uint8_t* const p = row + i * 4;
++      const uint32_t a = alpha_first ? p[0] : p[3];
++      if (a != 0xff) {
++        const uint32_t mult = a * 32897U;
++        uint8_t* const rgb = alpha_first ? (p + 1) : p;
++        rgb[0] = (rgb[0] * mult) >> 23;
++        rgb[1] = (rgb[1] * mult) >> 23;
++        rgb[2] = (rgb[2] * mult) >> 23;
++      }
++    }
++    rgba += stride;
++  }
++}
++
++static int DispatchAlpha_Altivec(const uint8_t* WEBP_RESTRICT alpha,
++                                 int alpha_stride, int width, int height,
++                                 uint8_t* WEBP_RESTRICT dst, int dst_stride) {
++  vector unsigned char mask_v = (vector unsigned char)vec_splat_s8(-1);
++  uint32_t alpha_mask = 0xff;
++  int j;
++  for (j = 0; j < height; ++j) {
++    int i = 0;
++    for (; i + 16 <= width; i += 16) {
++      const vector unsigned char a = LoadUnaligned16(alpha + i);
++      uint8_t abuf[16] __attribute__((aligned(16)));
++      int k;
++      mask_v = vec_and(mask_v, a);
++      vec_st(a, 0, abuf);
++      for (k = 0; k < 16; ++k) {
++        dst[(i + k) * 4] = abuf[k];
++      }
++    }
++    for (; i < width; ++i) {
++      const uint32_t av = alpha[i];
++      dst[4 * i] = av;
++      alpha_mask &= av;
++    }
++    alpha += alpha_stride;
++    dst += dst_stride;
++  }
++  {
++    const vector unsigned char ff = (vector unsigned char)vec_splat_s8(-1);
++    if (!vec_all_eq(mask_v, ff)) {
++      return 1;
++    }
++  }
++  return (alpha_mask != 0xff);
++}
++
++static int ExtractAlpha_Altivec(const uint8_t* WEBP_RESTRICT argb,
++                                int argb_stride, int width, int height,
++                                uint8_t* WEBP_RESTRICT alpha,
++                                int alpha_stride) {
++  const vector unsigned char perm_pack = {
++    0, 4, 8, 12,  16, 20, 24, 28,  0, 4, 8, 12,  16, 20, 24, 28
++  };
++  const vector unsigned char perm_lo = {
++    0, 1, 2, 3, 4, 5, 6, 7,  16, 17, 18, 19, 20, 21, 22, 23
++  };
++  vector unsigned char mask_v = (vector unsigned char)vec_splat_s8(-1);
++  uint8_t alpha_mask = 0xff;
++  int j;
++  for (j = 0; j < height; ++j) {
++    int i = 0;
++    for (; i + 16 <= width; i += 16) {
++      const vector unsigned char p0 = LoadUnaligned16(argb + i * 4 +  0);
++      const vector unsigned char p1 = LoadUnaligned16(argb + i * 4 + 16);
++      const vector unsigned char p2 = LoadUnaligned16(argb + i * 4 + 32);
++      const vector unsigned char p3 = LoadUnaligned16(argb + i * 4 + 48);
++      const vector unsigned char a01 = vec_perm(p0, p1, perm_pack);
++      const vector unsigned char a23 = vec_perm(p2, p3, perm_pack);
++      const vector unsigned char a16 = vec_perm(a01, a23, perm_lo);
++      mask_v = vec_and(mask_v, a16);
++      Store16(alpha + i, a16);
++    }
++    for (; i < width; ++i) {
++      const uint8_t av = argb[4 * i];
++      alpha[i] = av;
++      alpha_mask &= av;
++    }
++    argb += argb_stride;
++    alpha += alpha_stride;
++  }
++  {
++    const vector unsigned char ff = (vector unsigned char)vec_splat_s8(-1);
++    if (!vec_all_eq(mask_v, ff)) {
++      return 0;
++    }
++  }
++  return (alpha_mask == 0xff);
++}
++
++static int HasAlpha8b_Altivec(const uint8_t* src, int length) {
++  const vector unsigned char ff = (vector unsigned char)vec_splat_s8(-1);
++  int i = 0;
++  for (; i + 16 <= length; i += 16) {
++    if (!vec_all_eq(LoadUnaligned16(src + i), ff)) {
++      return 1;
++    }
++  }
++  for (; i < length; ++i) {
++    if (src[i] != 0xff) return 1;
++  }
++  return 0;
++}
++
++static int HasAlpha32b_Altivec(const uint8_t* src, int length) {
++  const vector unsigned char mask = {
++    0xff, 0, 0, 0,  0xff, 0, 0, 0,  0xff, 0, 0, 0,  0xff, 0, 0, 0
++  };
++  int i = 0;
++  for (; i + 4 <= length; i += 4) {
++    const vector unsigned char v = LoadUnaligned16(src + i * 4);
++    if (!vec_all_eq(vec_and(v, mask), mask)) {
++      return 1;
++    }
++  }
++  for (; i < length; ++i) {
++    if (src[4 * i] != 0xff) return 1;
++  }
++  return 0;
++}
++
++void WebPInitAlphaProcessingAltiVec(void) {
++  WebPApplyAlphaMultiply = ApplyAlphaMultiply_Altivec;
++  WebPDispatchAlpha = DispatchAlpha_Altivec;
++  WebPExtractAlpha = ExtractAlpha_Altivec;
++  WebPHasAlpha8b = HasAlpha8b_Altivec;
++  WebPHasAlpha32b = HasAlpha32b_Altivec;
++}
++
++#else
++WEBP_DSP_INIT_STUB(WebPInitAlphaProcessingAltiVec)
++#endif
+
+--- /dev/null
++++ b/platform/media/libwebp/dsp/filters_altivec.c
+@@ -0,0 +1,406 @@
++// Copyright 2026 OFC-Net Contributors.
++// PowerISA 2.01 AltiVec VP8 in-loop deblocking filters + spatial vertical unfilter.
++
++#include "./altivec_common.h"
++
++#if WEBP_ALTIVEC_ENABLED
++
++static void VerticalUnfilter_Altivec(const uint8_t* prev, const uint8_t* in,
++                                     uint8_t* out, int width) {
++  int i = 0;
++  if (prev == NULL) {
++    int pred = 0;
++    for (i = 0; i < width; ++i) {
++      out[i] = (uint8_t)(pred + in[i]);
++      pred = out[i];
++    }
++    return;
++  }
++  for (; i + 16 <= width; i += 16) {
++    const vector unsigned char p = LoadUnaligned16(prev + i);
++    const vector unsigned char v = LoadUnaligned16(in + i);
++    Store16(out + i, vec_add(p, v));
++  }
++  for (; i < width; ++i) {
++    out[i] = (uint8_t)(prev[i] + in[i]);
++  }
++}
++
++void VP8FiltersInitAltiVec(void) {
++  WebPUnfilters[WEBP_FILTER_VERTICAL] = VerticalUnfilter_Altivec;
++}
++
++static WEBP_INLINE vector unsigned char SplatU8Runtime(int v) {
++  uint8_t b[16] __attribute__((aligned(16)));
++  memset(b, v & 0xff, 16);
++  return vec_ld(0, b);
++}
++
++static WEBP_INLINE vector unsigned char NeedsFilterMask16(
++    vector unsigned char p1, vector unsigned char p0,
++    vector unsigned char q0, vector unsigned char q1,
++    int thresh) {
++  const vector unsigned char d0 = AbsDiffU8(p0, q0);
++  const vector unsigned char d1 = AbsDiffU8(p1, q1);
++  const vector unsigned char zero = vec_splat_u8(0);
++  uint16_t t2s = (uint16_t)(2 * thresh + 1);
++  const vector unsigned short t2 = { t2s, t2s, t2s, t2s, t2s, t2s, t2s, t2s };
++  const vector unsigned short kSh2 = vec_splat_u16(2);
++  const vector unsigned short hi = vec_add(
++      vec_sl((vector unsigned short)vec_mergeh(zero, d0), kSh2),
++      (vector unsigned short)vec_mergeh(zero, d1));
++  const vector unsigned short lo = vec_add(
++      vec_sl((vector unsigned short)vec_mergel(zero, d0), kSh2),
++      (vector unsigned short)vec_mergel(zero, d1));
++  const vector unsigned short gt_hi = (vector unsigned short)vec_cmpgt(hi, t2);
++  const vector unsigned short gt_lo = (vector unsigned short)vec_cmpgt(lo, t2);
++  const vector unsigned short m_hi = vec_nor(gt_hi, gt_hi);
++  const vector unsigned short m_lo = vec_nor(gt_lo, gt_lo);
++  return vec_pack(m_hi, m_lo);
++}
++
++static WEBP_INLINE vector unsigned char NeedsFilter2Mask16(
++    vector unsigned char p3, vector unsigned char p2,
++    vector unsigned char p1, vector unsigned char p0,
++    vector unsigned char q0, vector unsigned char q1,
++    vector unsigned char q2, vector unsigned char q3,
++    int thresh, int ithresh) {
++  vector unsigned char m = NeedsFilterMask16(p1, p0, q0, q1, thresh);
++  const vector unsigned char it = SplatU8Runtime(ithresh);
++  m = vec_andc(m, (vector unsigned char)vec_cmpgt(AbsDiffU8(p3, p2), it));
++  m = vec_andc(m, (vector unsigned char)vec_cmpgt(AbsDiffU8(p2, p1), it));
++  m = vec_andc(m, (vector unsigned char)vec_cmpgt(AbsDiffU8(p1, p0), it));
++  m = vec_andc(m, (vector unsigned char)vec_cmpgt(AbsDiffU8(q3, q2), it));
++  m = vec_andc(m, (vector unsigned char)vec_cmpgt(AbsDiffU8(q2, q1), it));
++  m = vec_andc(m, (vector unsigned char)vec_cmpgt(AbsDiffU8(q1, q0), it));
++  return m;
++}
++
++static WEBP_INLINE vector unsigned char HevMask16(
++    vector unsigned char p1, vector unsigned char p0,
++    vector unsigned char q0, vector unsigned char q1,
++    int hev_thresh) {
++  const vector unsigned char ht = SplatU8Runtime(hev_thresh);
++  return vec_or((vector unsigned char)vec_cmpgt(AbsDiffU8(p1, p0), ht),
++                (vector unsigned char)vec_cmpgt(AbsDiffU8(q1, q0), ht));
++}
++
++static WEBP_INLINE vector signed short ClampS16(vector signed short v,
++                                                 int lo, int hi) {
++  const vector signed short vlo = {
++    (int16_t)lo, (int16_t)lo, (int16_t)lo, (int16_t)lo,
++    (int16_t)lo, (int16_t)lo, (int16_t)lo, (int16_t)lo
++  };
++  const vector signed short vhi = {
++    (int16_t)hi, (int16_t)hi, (int16_t)hi, (int16_t)hi,
++    (int16_t)hi, (int16_t)hi, (int16_t)hi, (int16_t)hi
++  };
++  return vec_min(vec_max(v, vlo), vhi);
++}
++
++static WEBP_INLINE vector unsigned char AddDeltaU8(vector unsigned char x,
++                                                   vector signed short d_hi,
++                                                   vector signed short d_lo) {
++  const vector unsigned char zero = vec_splat_u8(0);
++  const vector signed short x_hi = vec_add((vector signed short)vec_mergeh(zero, x), d_hi);
++  const vector signed short x_lo = vec_add((vector signed short)vec_mergel(zero, x), d_lo);
++  return vec_packsu(x_hi, x_lo);
++}
++
++static WEBP_INLINE void DoFilter2_16(
++    vector unsigned char p1, vector unsigned char* p0,
++    vector unsigned char* q0, vector unsigned char q1,
++    vector unsigned char mask) {
++  const vector unsigned char zero = vec_splat_u8(0);
++  const vector signed short z16 = (vector signed short)zero;
++  const vector signed short k3 = vec_splat_s16(3);
++  const vector signed short k4 = vec_splat_s16(4);
++  const vector unsigned short kSh3 = vec_splat_u16(3);
++
++  const vector signed short p1h = (vector signed short)vec_mergeh(zero, p1);
++  const vector signed short p1l = (vector signed short)vec_mergel(zero, p1);
++  const vector signed short p0h = (vector signed short)vec_mergeh(zero, *p0);
++  const vector signed short p0l = (vector signed short)vec_mergel(zero, *p0);
++  const vector signed short q0h = (vector signed short)vec_mergeh(zero, *q0);
++  const vector signed short q0l = (vector signed short)vec_mergel(zero, *q0);
++  const vector signed short q1h = (vector signed short)vec_mergeh(zero, q1);
++  const vector signed short q1l = (vector signed short)vec_mergel(zero, q1);
++
++  const vector signed short dph = vec_sub(q0h, p0h);
++  const vector signed short dpl = vec_sub(q0l, p0l);
++  const vector signed short ah = vec_add(vec_add(vec_add(dph, dph), dph),
++                                         ClampS16(vec_sub(p1h, q1h), -128, 127));
++  const vector signed short al = vec_add(vec_add(vec_add(dpl, dpl), dpl),
++                                         ClampS16(vec_sub(p1l, q1l), -128, 127));
++
++  const vector signed short a1h = ClampS16(vec_sra(vec_add(ah, k4), kSh3), -16, 15);
++  const vector signed short a1l = ClampS16(vec_sra(vec_add(al, k4), kSh3), -16, 15);
++  const vector signed short a2h = ClampS16(vec_sra(vec_add(ah, k3), kSh3), -16, 15);
++  const vector signed short a2l = ClampS16(vec_sra(vec_add(al, k3), kSh3), -16, 15);
++
++  *p0 = vec_sel(*p0, AddDeltaU8(*p0, a2h, a2l), mask);
++  *q0 = vec_sel(*q0, AddDeltaU8(*q0, vec_sub(z16, a1h), vec_sub(z16, a1l)), mask);
++}
++
++static WEBP_INLINE void DoFilter4_16(
++    vector unsigned char* p1, vector unsigned char* p0,
++    vector unsigned char* q0, vector unsigned char* q1,
++    vector unsigned char mask) {
++  const vector unsigned char zero = vec_splat_u8(0);
++  const vector signed short z16 = (vector signed short)zero;
++  const vector signed short k1 = vec_splat_s16(1);
++  const vector signed short k3 = vec_splat_s16(3);
++  const vector signed short k4 = vec_splat_s16(4);
++  const vector unsigned short kSh1 = vec_splat_u16(1);
++  const vector unsigned short kSh3 = vec_splat_u16(3);
++
++  const vector signed short p0h = (vector signed short)vec_mergeh(zero, *p0);
++  const vector signed short p0l = (vector signed short)vec_mergel(zero, *p0);
++  const vector signed short q0h = (vector signed short)vec_mergeh(zero, *q0);
++  const vector signed short q0l = (vector signed short)vec_mergel(zero, *q0);
++
++  const vector signed short dph = vec_sub(q0h, p0h);
++  const vector signed short dpl = vec_sub(q0l, p0l);
++  const vector signed short ah = vec_add(vec_add(dph, dph), dph);
++  const vector signed short al = vec_add(vec_add(dpl, dpl), dpl);
++
++  const vector signed short a1h = ClampS16(vec_sra(vec_add(ah, k4), kSh3), -16, 15);
++  const vector signed short a1l = ClampS16(vec_sra(vec_add(al, k4), kSh3), -16, 15);
++  const vector signed short a2h = ClampS16(vec_sra(vec_add(ah, k3), kSh3), -16, 15);
++  const vector signed short a2l = ClampS16(vec_sra(vec_add(al, k3), kSh3), -16, 15);
++  const vector signed short a3h = vec_sra(vec_add(a1h, k1), kSh1);
++  const vector signed short a3l = vec_sra(vec_add(a1l, k1), kSh1);
++
++  *p1 = vec_sel(*p1, AddDeltaU8(*p1, a3h, a3l), mask);
++  *p0 = vec_sel(*p0, AddDeltaU8(*p0, a2h, a2l), mask);
++  *q0 = vec_sel(*q0, AddDeltaU8(*q0, vec_sub(z16, a1h), vec_sub(z16, a1l)), mask);
++  *q1 = vec_sel(*q1, AddDeltaU8(*q1, vec_sub(z16, a3h), vec_sub(z16, a3l)), mask);
++}
++
++static WEBP_INLINE void DoFilter6_16(
++    vector unsigned char* p2, vector unsigned char* p1,
++    vector unsigned char* p0, vector unsigned char* q0,
++    vector unsigned char* q1, vector unsigned char* q2,
++    vector unsigned char mask) {
++  const vector unsigned char zero = vec_splat_u8(0);
++  const vector signed short z16 = (vector signed short)zero;
++  const vector signed short k63 = { 63, 63, 63, 63, 63, 63, 63, 63 };
++  const vector unsigned short kSh1 = vec_splat_u16(1);
++  const vector unsigned short kSh3 = vec_splat_u16(3);
++  const vector unsigned short kSh7 = vec_splat_u16(7);
++
++  const vector signed short p1h = (vector signed short)vec_mergeh(zero, *p1);
++  const vector signed short p1l = (vector signed short)vec_mergel(zero, *p1);
++  const vector signed short p0h = (vector signed short)vec_mergeh(zero, *p0);
++  const vector signed short p0l = (vector signed short)vec_mergel(zero, *p0);
++  const vector signed short q0h = (vector signed short)vec_mergeh(zero, *q0);
++  const vector signed short q0l = (vector signed short)vec_mergel(zero, *q0);
++  const vector signed short q1h = (vector signed short)vec_mergeh(zero, *q1);
++  const vector signed short q1l = (vector signed short)vec_mergel(zero, *q1);
++
++  const vector signed short dph = vec_sub(q0h, p0h);
++  const vector signed short dpl = vec_sub(q0l, p0l);
++  const vector signed short ah = ClampS16(
++      vec_add(vec_add(vec_add(dph, dph), dph),
++              ClampS16(vec_sub(p1h, q1h), -128, 127)), -128, 127);
++  const vector signed short al = ClampS16(
++      vec_add(vec_add(vec_add(dpl, dpl), dpl),
++              ClampS16(vec_sub(p1l, q1l), -128, 127)), -128, 127);
++
++  const vector signed short n9h  = vec_add(vec_sl(ah, kSh3), ah);
++  const vector signed short n9l  = vec_add(vec_sl(al, kSh3), al);
++  const vector signed short n18h = vec_sl(n9h, kSh1);
++  const vector signed short n18l = vec_sl(n9l, kSh1);
++  const vector signed short n27h = vec_add(n9h, n18h);
++  const vector signed short n27l = vec_add(n9l, n18l);
++
++  const vector signed short a1h = vec_sra(vec_add(n27h, k63), kSh7);
++  const vector signed short a1l = vec_sra(vec_add(n27l, k63), kSh7);
++  const vector signed short a2h = vec_sra(vec_add(n18h, k63), kSh7);
++  const vector signed short a2l = vec_sra(vec_add(n18l, k63), kSh7);
++  const vector signed short a3h = vec_sra(vec_add(n9h,  k63), kSh7);
++  const vector signed short a3l = vec_sra(vec_add(n9l,  k63), kSh7);
++
++  *p2 = vec_sel(*p2, AddDeltaU8(*p2, a3h, a3l), mask);
++  *p1 = vec_sel(*p1, AddDeltaU8(*p1, a2h, a2l), mask);
++  *p0 = vec_sel(*p0, AddDeltaU8(*p0, a1h, a1l), mask);
++  *q0 = vec_sel(*q0, AddDeltaU8(*q0, vec_sub(z16, a1h), vec_sub(z16, a1l)), mask);
++  *q1 = vec_sel(*q1, AddDeltaU8(*q1, vec_sub(z16, a2h), vec_sub(z16, a2l)), mask);
++  *q2 = vec_sel(*q2, AddDeltaU8(*q2, vec_sub(z16, a3h), vec_sub(z16, a3l)), mask);
++}
++
++static void SimpleVFilter16_Altivec(uint8_t* p, int stride, int thresh) {
++  const vector unsigned char p1 = LoadUnaligned16(p - 2 * stride);
++  vector unsigned char p0       = LoadUnaligned16(p - stride);
++  vector unsigned char q0       = LoadUnaligned16(p);
++  const vector unsigned char q1 = LoadUnaligned16(p + stride);
++  const vector unsigned char mask = NeedsFilterMask16(p1, p0, q0, q1, thresh);
++  if (vec_all_eq(mask, vec_splat_u8(0))) return;
++  DoFilter2_16(p1, &p0, &q0, q1, mask);
++  Store16(p - stride, p0);
++  Store16(p, q0);
++}
++
++static void SimpleVFilter16i_Altivec(uint8_t* p, int stride, int thresh) {
++  int k;
++  for (k = 3; k > 0; --k) {
++    p += 4 * stride;
++    SimpleVFilter16_Altivec(p, stride, thresh);
++  }
++}
++
++static void VFilter16_Altivec(uint8_t* p, int stride,
++                              int thresh, int ithresh, int hev_thresh) {
++  const vector unsigned char p3 = LoadUnaligned16(p - 4 * stride);
++  vector unsigned char p2       = LoadUnaligned16(p - 3 * stride);
++  vector unsigned char p1       = LoadUnaligned16(p - 2 * stride);
++  vector unsigned char p0       = LoadUnaligned16(p - 1 * stride);
++  vector unsigned char q0       = LoadUnaligned16(p + 0 * stride);
++  vector unsigned char q1       = LoadUnaligned16(p + 1 * stride);
++  vector unsigned char q2       = LoadUnaligned16(p + 2 * stride);
++  const vector unsigned char q3 = LoadUnaligned16(p + 3 * stride);
++  const vector unsigned char mask = NeedsFilter2Mask16(
++      p3, p2, p1, p0, q0, q1, q2, q3, thresh, ithresh);
++  if (vec_all_eq(mask, vec_splat_u8(0))) return;
++  const vector unsigned char hev = HevMask16(p1, p0, q0, q1, hev_thresh);
++  const vector unsigned char m_hev = vec_and(mask, hev);
++  const vector unsigned char m_f6  = vec_andc(mask, hev);
++  if (!vec_all_eq(m_f6, vec_splat_u8(0))) {
++    DoFilter6_16(&p2, &p1, &p0, &q0, &q1, &q2, m_f6);
++  }
++  if (!vec_all_eq(m_hev, vec_splat_u8(0))) {
++    DoFilter2_16(p1, &p0, &q0, q1, m_hev);
++  }
++  Store16(p - 3 * stride, p2);
++  Store16(p - 2 * stride, p1);
++  Store16(p - 1 * stride, p0);
++  Store16(p + 0 * stride, q0);
++  Store16(p + 1 * stride, q1);
++  Store16(p + 2 * stride, q2);
++}
++
++static void VFilter16i_Altivec(uint8_t* p, int stride,
++                               int thresh, int ithresh, int hev_thresh) {
++  int k;
++  for (k = 3; k > 0; --k) {
++    p += 4 * stride;
++    const vector unsigned char p3 = LoadUnaligned16(p - 4 * stride);
++    const vector unsigned char p2 = LoadUnaligned16(p - 3 * stride);
++    vector unsigned char p1       = LoadUnaligned16(p - 2 * stride);
++    vector unsigned char p0       = LoadUnaligned16(p - 1 * stride);
++    vector unsigned char q0       = LoadUnaligned16(p + 0 * stride);
++    vector unsigned char q1       = LoadUnaligned16(p + 1 * stride);
++    const vector unsigned char q2 = LoadUnaligned16(p + 2 * stride);
++    const vector unsigned char q3 = LoadUnaligned16(p + 3 * stride);
++    const vector unsigned char mask = NeedsFilter2Mask16(
++        p3, p2, p1, p0, q0, q1, q2, q3, thresh, ithresh);
++    if (vec_all_eq(mask, vec_splat_u8(0))) continue;
++    const vector unsigned char hev = HevMask16(p1, p0, q0, q1, hev_thresh);
++    const vector unsigned char m_hev = vec_and(mask, hev);
++    const vector unsigned char m_f4  = vec_andc(mask, hev);
++    if (!vec_all_eq(m_f4, vec_splat_u8(0))) {
++      DoFilter4_16(&p1, &p0, &q0, &q1, m_f4);
++    }
++    if (!vec_all_eq(m_hev, vec_splat_u8(0))) {
++      DoFilter2_16(p1, &p0, &q0, q1, m_hev);
++    }
++    Store16(p - 2 * stride, p1);
++    Store16(p - 1 * stride, p0);
++    Store16(p + 0 * stride, q0);
++    Store16(p + 1 * stride, q1);
++  }
++}
++
++static WEBP_INLINE void StoreLow8(uint8_t* dst, vector unsigned char v) {
++  uint8_t tmp[16] __attribute__((aligned(16)));
++  vec_st(v, 0, tmp);
++  memcpy(dst, tmp, 8);
++}
++
++static WEBP_INLINE void StoreHigh8(uint8_t* dst, vector unsigned char v) {
++  uint8_t tmp[16] __attribute__((aligned(16)));
++  vec_st(v, 0, tmp);
++  memcpy(dst, tmp + 8, 8);
++}
++
++static WEBP_INLINE vector unsigned char LoadPair8(const uint8_t* u,
++                                                  const uint8_t* v) {
++  uint8_t tmp[16] __attribute__((aligned(16)));
++  memcpy(tmp,     u, 8);
++  memcpy(tmp + 8, v, 8);
++  return vec_ld(0, tmp);
++}
++
++static void VFilter8_Altivec(uint8_t* u, uint8_t* v, int stride,
++                             int thresh, int ithresh, int hev_thresh) {
++  const vector unsigned char p3 = LoadPair8(u - 4 * stride, v - 4 * stride);
++  vector unsigned char p2       = LoadPair8(u - 3 * stride, v - 3 * stride);
++  vector unsigned char p1       = LoadPair8(u - 2 * stride, v - 2 * stride);
++  vector unsigned char p0       = LoadPair8(u - 1 * stride, v - 1 * stride);
++  vector unsigned char q0       = LoadPair8(u + 0 * stride, v + 0 * stride);
++  vector unsigned char q1       = LoadPair8(u + 1 * stride, v + 1 * stride);
++  vector unsigned char q2       = LoadPair8(u + 2 * stride, v + 2 * stride);
++  const vector unsigned char q3 = LoadPair8(u + 3 * stride, v + 3 * stride);
++  const vector unsigned char mask = NeedsFilter2Mask16(
++      p3, p2, p1, p0, q0, q1, q2, q3, thresh, ithresh);
++  if (vec_all_eq(mask, vec_splat_u8(0))) return;
++  const vector unsigned char hev = HevMask16(p1, p0, q0, q1, hev_thresh);
++  const vector unsigned char m_hev = vec_and(mask, hev);
++  const vector unsigned char m_f6  = vec_andc(mask, hev);
++  if (!vec_all_eq(m_f6, vec_splat_u8(0))) {
++    DoFilter6_16(&p2, &p1, &p0, &q0, &q1, &q2, m_f6);
++  }
++  if (!vec_all_eq(m_hev, vec_splat_u8(0))) {
++    DoFilter2_16(p1, &p0, &q0, q1, m_hev);
++  }
++  StoreLow8(u - 3 * stride, p2);  StoreHigh8(v - 3 * stride, p2);
++  StoreLow8(u - 2 * stride, p1);  StoreHigh8(v - 2 * stride, p1);
++  StoreLow8(u - 1 * stride, p0);  StoreHigh8(v - 1 * stride, p0);
++  StoreLow8(u + 0 * stride, q0);  StoreHigh8(v + 0 * stride, q0);
++  StoreLow8(u + 1 * stride, q1);  StoreHigh8(v + 1 * stride, q1);
++  StoreLow8(u + 2 * stride, q2);  StoreHigh8(v + 2 * stride, q2);
++}
++
++static void VFilter8i_Altivec(uint8_t* u, uint8_t* v, int stride,
++                              int thresh, int ithresh, int hev_thresh) {
++  u += 4 * stride;
++  v += 4 * stride;
++  const vector unsigned char p3 = LoadPair8(u - 4 * stride, v - 4 * stride);
++  const vector unsigned char p2 = LoadPair8(u - 3 * stride, v - 3 * stride);
++  vector unsigned char p1       = LoadPair8(u - 2 * stride, v - 2 * stride);
++  vector unsigned char p0       = LoadPair8(u - 1 * stride, v - 1 * stride);
++  vector unsigned char q0       = LoadPair8(u + 0 * stride, v + 0 * stride);
++  vector unsigned char q1       = LoadPair8(u + 1 * stride, v + 1 * stride);
++  const vector unsigned char q2 = LoadPair8(u + 2 * stride, v + 2 * stride);
++  const vector unsigned char q3 = LoadPair8(u + 3 * stride, v + 3 * stride);
++  const vector unsigned char mask = NeedsFilter2Mask16(
++      p3, p2, p1, p0, q0, q1, q2, q3, thresh, ithresh);
++  if (vec_all_eq(mask, vec_splat_u8(0))) return;
++  const vector unsigned char hev = HevMask16(p1, p0, q0, q1, hev_thresh);
++  const vector unsigned char m_hev = vec_and(mask, hev);
++  const vector unsigned char m_f4  = vec_andc(mask, hev);
++  if (!vec_all_eq(m_f4, vec_splat_u8(0))) {
++    DoFilter4_16(&p1, &p0, &q0, &q1, m_f4);
++  }
++  if (!vec_all_eq(m_hev, vec_splat_u8(0))) {
++    DoFilter2_16(p1, &p0, &q0, q1, m_hev);
++  }
++  StoreLow8(u - 2 * stride, p1);  StoreHigh8(v - 2 * stride, p1);
++  StoreLow8(u - 1 * stride, p0);  StoreHigh8(v - 1 * stride, p0);
++  StoreLow8(u + 0 * stride, q0);  StoreHigh8(v + 0 * stride, q0);
++  StoreLow8(u + 1 * stride, q1);  StoreHigh8(v + 1 * stride, q1);
++}
++
++void VP8DspInitAltiVec(void) {
++  VP8SimpleVFilter16  = SimpleVFilter16_Altivec;
++  VP8SimpleVFilter16i = SimpleVFilter16i_Altivec;
++  VP8VFilter16        = VFilter16_Altivec;
++  VP8VFilter16i       = VFilter16i_Altivec;
++  VP8VFilter8         = VFilter8_Altivec;
++  VP8VFilter8i        = VFilter8i_Altivec;
++}
++
++#else
++WEBP_DSP_INIT_STUB(VP8FiltersInitAltiVec)
++WEBP_DSP_INIT_STUB(VP8DspInitAltiVec)
++#endif
+

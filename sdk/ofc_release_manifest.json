@@ -1,0 +1,474 @@
+{
+  "schema_version": 2,
+  "product": "Mac OS X",
+  "os_version": "10.8.5",
+  "darwin_version": "12.5.0",
+  "release_name": "10.8.5 OFC (v2 RC1)",
+  "release_version": "2.0.0-rc1",
+  "build_tag": "12F45-OFC2-RC1",
+  "base_image": "ML-PPC-alpha-r3c.dmg",
+  "previous_build_tag": "12F45-OFC1",
+  "bios_version_pair": "OFC-BIOS v2.2.0",
+  "bios_sha256": "13b448cbf0e3fb21beb99460b8433b728db0f805b83383cc97d1f7c5e9ac932c",
+  "git_tag": "v2.0.0-rc1",
+  "edition": "community",
+  "release_date": "2026-12-26",
+  "scope_locks": {
+    "ofc_bios_3d_parked": true,
+    "skip_bootable_usb_disk_manager": true,
+    "f5_oc_locked_default": true,
+    "nvme_m2_status": "UNTESTED",
+    "spdif_optical_modem_parked": true,
+    "ofc_store_parked": true,
+    "bug_report_stubbed_rc2": true,
+    "patreon_stubbed_rc2": false,
+    "patreon_url": "https://www.patreon.com/c/OpenFirmwareCrawler",
+    "no_public_push": true,
+    "no_secrets_or_proprietary_assets": true
+  },
+  "modules": {
+    "ofc_bios": {
+      "rc1_version": "v2.2.0",
+      "legacy_version": "v2.1.3 / v2.1.4 / v2.1.5 / v2.1.6 / v2.1.7",
+      "path": "captures/ofc_bios_v2_build/ofc_bios_v2.fth",
+      "bytes": 51334,
+      "sha256": "13b448cbf0e3fb21beb99460b8433b728db0f805b83383cc97d1f7c5e9ac932c",
+      "status": "live_verified_on_quad_2_of_2_warm_reboots",
+      "notes": "8-tab shell + lazy [F8] README + Shasta gpio@50->SMU fix + flexible hd:2..9 partition discovery (_b2_fndp/_b2_pstr) + BootX FailToBoot(2) trap fixed + S/PDIF [O] parked + c0a80a64 removed + 32MB ram-size warning fixed"
+    },
+    "ofc_bios_dtmap": {
+      "rc1_version": "v2.2.0",
+      "legacy_version": "v2.1",
+      "path": "captures/ofc_bios_v2_build/ofc_bios_dtmap.fth",
+      "bytes": 11475,
+      "sha256": "3881510f2e0eb71d3ba0ff72276bad50a363298ab753f2519eeed79aa864ce89",
+      "status": "live_verified_on_quad"
+    },
+    "ofc_bios_readme": {
+      "rc1_version": "v2.2.0",
+      "legacy_version": "new",
+      "path": "captures/ofc_bios_v2_build/ofc_bios_readme.fth",
+      "bytes": 29206,
+      "sha256": "848fe7bd938a1bd8037bc852bd8bcca3345cd2eb89cb19f8b84d2da15fd4872a",
+      "status": "live_verified_on_quad_2_of_2_warm_reboots",
+      "notes": "Fixed _rm_sec/_rm_bl swap->rot right-pane overlap bug, removed dead _rm_emit, fixed 6px search cursor step, cleared _rm_exp in _rm_runsrch, parked S/PDIF [O]"
+    },
+    "ofc_bios_3d": {
+      "rc1_version": "v2.2.0-parked",
+      "legacy_version": "v2.2 fast engine",
+      "path": "captures/ofc_bios_v2_build/ofc_bios_3d.fth",
+      "status": "repo_only_parked",
+      "notes": "Explicit user scope lock: NOT loaded, drawn, or ticked in OFC-BIOS v2.2.0"
+    },
+    "ofc_nv43_probe": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "new",
+      "path": "captures/ofc_bios_v2_build/ofc_nv43_probe.fth",
+      "status": "live_verified_readonly",
+      "notes": "100% read-only BAR0/PCRTC probe (uses l@ on OF 5.2.7f1)"
+    },
+    "nvme_disk": {
+      "rc1_version": "v2.0.0-untested",
+      "legacy_version": "v1.0",
+      "path": "captures/nvme_and_nvram_mini_build/nvme_disk.fth",
+      "status": "UNTESTED_no_m2_hardware"
+    },
+    "ofc_link": {
+      "rc1_version": "v2.2.0",
+      "legacy_version": "v1.x",
+      "path": "live_session/ofc_link.py",
+      "status": "verified_with_targets_registry",
+      "notes": "UDP :4242/:4243 multi-target CLI (--target, --bind-ip)"
+    },
+    "ofc_companion": {
+      "rc1_version": "v2.1.2",
+      "legacy_version": "v2.1.1 / v2.0.1 / v1.1.2",
+      "path": "tools/ofc_companion/OFCCompanion.m",
+      "bundle_path": "captures/ml_ppc_ofc1_build/OFC-Companion.app.tar.gz",
+      "binary_rebuild_required": false,
+      "binary_sha256": "e121527989688f85636ba610975f76e434aa21eb9202456dbb5ed58af4d4a6eb",
+      "tarball_sha256": "f266b482a47b7ca906adabe61f0a19d5bcd1974c92d95b3076c8ceb66c9b82d4",
+      "status": "live_verified_v2_1_2_net_4256_hud",
+      "notes": "PPC32 Mach-O (84,856 B, 0 /root/ refs, 0 warnings) with cyber-telemetry Desktop Widget HUD fed by zero-fork Companion IOKit/RAM-disk telemetry, retired :4255 YT probe replaced by NET :4256 UP/STBY pill, and OFC-Link NVRAM/Vault + Mission Control :4249/:4242 2-way heartbeat ACK. Draggable, collapsible, pinnable, persisted in NSUserDefaults. LaunchAgent plist: tools/org.ofc.companion.plist.",
+      "version": "2.1.2"
+    },
+    "ofc_net": {
+      "rc1_version": "v2.29.0",
+      "legacy_version": "W26.2 / v2.27.1 / v2.28.0 / v2.28.2 / v2.28.3",
+      "path": "patches/ofc_net",
+      "status": "live_verified_v2_29_0_native_yt_70ms_geomean",
+      "notes": "Full G5 -O3 rebuild (ppc970, XUL lvx=43,594 mfocrf=2,397 fsqrt=373, 0 /root/ refs, static libstdc++), store-mode omni.ja (2,818 entries) + browser/omni.ja (1,139 entries), e10s (dom.ipc.processCount=2), SourceBuffer.changeType, H264Converter gotInput fix, zero-STLF AltiVec I422ToRGBARow, RLIMIT_NOFILE=4096, AV_CODEC_FLAG2_FAST, eager RAM-backed XDR bytecode cache, narrowed /pagead/ filter, YouTube viewport-first bypass, and PowerFox iPad Safari UA -> MWEB progressive itag=18 H.264+AAC MP4 (retired :4255 ofc_yt_bridge + popout). Live verified: std_bench geomean 70.84ms (25.4% faster than Stock PowerFox 26.4.1 95.01ms, 1.71x faster than v2.28.3 121.02ms); aqz-KE-bpKQ 136.73s (4,102/0 drops, 63.05C) and UBVlL0FNbSE 180s (4,975/0 drops, 63.2C)."
+    },
+    "ofc_thermal_guard": {
+      "rc1_version": "v2.2.0",
+      "legacy_version": "v1.x",
+      "path": "captures/ml_ppc_ofc1_build/ofc_thermal_guard.py",
+      "sha256": "840d1c2fc7e5761e6dedfca219d2f9ccc156eb65fa41468a5ec359a310335def",
+      "status": "live_verified_sigterm_cooldown_2_of_2_reboots",
+      "notes": "Fail-safe 1.25 GHz on temp=None; SIGTERM/SIGINT run_shutdown_cooldown() (ExitTimeOut=25) enforces 1.25 GHz + 100% air fans + <=62.0 C x2 + NVRAM scrub + ofc_ram unmount before AppleSMU::restart(); reads optional /etc/ofc_aftermarket_cooling.conf (CPU complex ONLY, preserves NB/U4, SB/Shasta, and board monitoring)"
+    },
+    "ofc_safe_reboot": {
+      "rc1_version": "v2.2.0",
+      "legacy_version": "v2.0.0 / v2.1.0",
+      "path": "tools/ofc_safe_reboot.py",
+      "status": "live_verified_2_of_2_one_shot_warm_reboots",
+      "notes": "CRLF-safe binary stdin SSH pipes, ram-size scrub, ofc_ram unmount, 2x consecutive CPU <= 62.0 C gate, wired into OFC-MC v2.4 'Reboot Mac (Safe)' button."
+    },
+    "ofc_targets": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "new",
+      "path": "live_session/ofc_targets.py",
+      "status": "selftest_verified",
+      "notes": "Multi-target registry schema v1 + Apple OUI matcher + ambiguous-target refusal"
+    },
+    "ofc_headless_netboot": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "v1.x",
+      "path": "live_session/ofc_headless_netboot.py",
+      "status": "selftest_verified",
+      "notes": "Apple-OUI / AAPLBSDPC LAN filter prevents rogue DHCPOFFERs"
+    },
+    "ofc_card_affinity_balancer": {
+      "rc1_version": "v2.1.1",
+      "legacy_version": "W26.2 / v2.0.0 / v2.1.0",
+      "path": "tools/ofc_card_affinity_balancer.py",
+      "plist_path": "tools/com.ofc.cardaffinity.plist",
+      "status": "live_verified_native_ppc_launchdaemon",
+      "notes": "Persisted Disabled=false, RunAtLoad=true under native PPC Python 2.6 (hw_availcpu=3/hw_ncpu=4 on PowerMac11,2). Routes single-process browsers (has_plugin_container=False) to cooler Card B (tag=2), and keeps e10s UI on Card A (tag=1) while routing plugin-container/media to Card B (tag=2).",
+      "sha256": "1b807a4306aa8dbb2d66d7a117394f1e977073b9d5298b59016433930ddf43c1"
+    },
+    "ofc_osx_system_accelerator": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "W26",
+      "path": "tools/ofc_osx_system_accelerator.py",
+      "status": "verified_on_quad"
+    },
+    "ofc_imac_g5_profile_tune": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "v1.0",
+      "path": "captures/ml_ppc_ofc1_build/ofc_imac_g5_profile_tune.py",
+      "status": "bundled_pending_live_imac_10_8_5",
+      "notes": "Single-core PowerMac12,1 OFC-Net tuner (reusable for G5 Single-Core test profile)"
+    },
+    "ofc_yt_bridge": {
+      "rc1_version": "v2.3.0",
+      "legacy_version": "W26.2 / v2.1.0 / v2.2.0 / v2.2.2",
+      "path": "tools/ofc_vidplay/ofc_yt_bridge.py",
+      "status": "live_verified_warm_ytdlp_live_fmp4_v2_3_0",
+      "notes": "Warm in-process yt_dlp.YoutubeDL (auto-resolves /usr/local/ofc/yt-dlp zipapp through /usr/local/bin/yt-dlp shell wrapper, ytdlp_warm_ready=true), zero-pre-download URL-only /prepare, live named-FIFO fragmented-MP4 /stream (frag_keyframe+empty_moov+default_base_moof), instant pipe-fed /play to foregrounded ofc-vidplay (TransformProcessType + NSFloatingWindowLevel).",
+      "sha256": "3c1e9f23fc7f8a5052c962bfca7128a209d6d4be4f3fb5fc5deaf578caa695de"
+    },
+    "ofc_optical_loopback": {
+      "rc1_version": "v1.0.0",
+      "legacy_version": "new",
+      "path": "tools/ofc_optical_loopback.c",
+      "binary_path": "tools/ofc_optical_loopback",
+      "test_path": "tools/test_ofc_optical_loopback.py",
+      "sha256": "8867571208bc515cc44cb23676b2a22259240e92139f32427debc89a08374897",
+      "status": "live_verified_toslink_loopback_48k",
+      "notes": "Native PPC32 CoreAudio optical S/PDIF loopback, A/V sync (CGDisplayCreateImageForRect ~78.7Hz), passive monitor, and 64x36 screen-hash tool. Verified bit-exact loopback on PowerMac11,2 (corr_peak=1.0000, corr_snr_db=33.85, lr_separation_db=148.04, 4 samples/0.083ms latency, 0 dropouts). Avoids switching ssrc on 10.8.5 PPC coreaudiod unless --force-spdf-route."
+    },
+    "ofc_tls_local_ca": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "v1.x",
+      "path": "live_session/ofc_tls_local_ca.py",
+      "status": "verified_tls_matrix"
+    },
+    "ofc_tls_proxy_daemon": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "v1.x",
+      "path": "live_session/ofc_tls_proxy_daemon.py",
+      "status": "verified_dry_run_and_matrix"
+    },
+    "ofc_apple_services_probe": {
+      "rc1_version": "v2.1.0",
+      "legacy_version": "new",
+      "path": "tools/test_apple_native_services.py",
+      "status": "selftest_verified_dry_run_default",
+      "notes": "Read-only probe + pf bypass rule emitter + --ca-file/--proxy + OpenSSL runtime warning"
+    },
+    "ofc_gpu_driver_audit": {
+      "rc1_version": "v2.1.0",
+      "legacy_version": "new",
+      "path": "tools/audit_gpu_kexts_10_8_5.py",
+      "status": "selftest_verified",
+      "notes": "PCI ID matrix, IOPCIMatch XML snippet generator & read-only --kext-plist checker (PowerMac12,1 1002:3e50 verified from devicetree)"
+    },
+    "ofc_universal_gpu_pkg": {
+      "rc1_version": "v2.0.0-untested",
+      "legacy_version": "v1.x",
+      "path": "live_session/ofc_universal_gpu_pkg.py",
+      "status": "UNTESTED_staged_in_ofc_tools_untested",
+      "notes": "Bundled under Desktop 'OFC Tools/UNTESTED/' pending target GPU hardware verification"
+    },
+    "ofc_xnu_slppc_dualboot_builder": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "Task 25",
+      "path": "live_session/ofc_xnu_slppc_dualboot_builder.py",
+      "status": "included_host_side_optional",
+      "notes": "Non-destructive APM dual/triple-boot planner + ofc_xnu_bridge.fth emitter for 10.6.8/XNU research; included in OFC Tools"
+    },
+    "ofc_vidplay": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "W16",
+      "path": "tools/ofc_vidplay/ofc_vidplay.m",
+      "status": "included_complementary_to_ffmpeg",
+      "notes": "GUI player with CoreGraphics YUV->BGRA blit + AudioQueue A/V sync; complementary to CLI ffmpeg 6.1.2; benchmark vs ffmpeg in RC1 testing"
+    },
+    "video_decode_acceleration_ppc": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "W16+",
+      "path": "tools/apple_media_ppc/vda_ppc.c",
+      "status": "included_complementary_to_ffmpeg",
+      "notes": "Apple VDA framework ABI shim backed by libavcodec.60.dylib; complementary to ffmpeg CLI and OFC-Vidplay (enables AppleVDADecoder callers)"
+    },
+    "ofc_cybergrid_saver": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "v1.0",
+      "path": "tools/ofc_cybergrid_saver/OFC_CyberGrid.saver",
+      "status": "included_in_dmg_payload"
+    },
+    "ofc_spdif_optical_modem": {
+      "rc1_version": "parked",
+      "legacy_version": "v1.x",
+      "path": "live_session/ofc_spdif_optical_modem.py",
+      "status": "parked_excluded_from_rc1_dmg_and_bios_ui",
+      "notes": "Excluded from active BIOS UI and RC1 DMG payload pending hardware S/PDIF debug detector"
+    },
+    "ofc_memgovernor": {
+      "rc1_version": "v2.1.2",
+      "legacy_version": "v2.0.0 / v2.1.0 / docs/184 proposal",
+      "path": "tools/ofc_memgovernor.py",
+      "test_path": "tools/test_ofc_memgovernor.py",
+      "sha256": "1e4cc180344b9f664a7e69b00d31f8960939543a6dbe9082a8f5a2cc26be5226",
+      "status": "live_verified_1024mb_uid_fix_and_gzip_deflate",
+      "notes": "v2.1.2 adds toolkit.storage.synchronous=0, gfx.font_rendering.graphite.enabled=false (scrubbed in prefs.js), and ofc.net.version='2.29.0' across all tiers; 1024 MB RAM disk on 6 GB Tier 2.",
+      "version": "2.1.2"
+    },
+    "ofc_icloud_pref_fix": {
+      "rc1_version": "v2.0.1",
+      "legacy_version": "v1.0.0",
+      "path": "tools/ofc_icloud_pref_fix.py",
+      "plist_path": "tools/com.ofc.icloudpref.plist",
+      "test_path": "tools/test_ofc_icloud_pref_fix.py",
+      "nac_shim_path": "tools/icloud_ppc/ofc_aos_nac_shim.dylib",
+      "nac_shim_sha256": "bfb783753288411eaa14920967bb37f8d620795b90b47014edd53c75e946178b",
+      "nac_x64_path": "tools/icloud_ppc/ofc_aos_nac_x64",
+      "nac_x64_sha256": "95deed1f6d8adb51a7724b5f165c01598d84ad00a0d44ed8c8dbbf69e7bdb33f",
+      "dossier_path": "docs/195_OSX_10_8_5_PPC_iCloud_AOSKit_NAC_and_AppStore_CommerceKit_Dossier.md",
+      "status": "live_verified_rc1_dogfood_14_of_16_pass",
+      "notes": "Stage-1 (rdar://11283627 ClientValidationEnabled=false) + Stage-2 (ofc_aos_nac_shim.dylib ppc compat 1.0.0 resolving _KxmB0CKvgWt/_nDYmeMqvWb/_t1BoNctgaUu66 via LC_LOAD_DYLIB in com.apple.iCloudHelper + _dyld_register_func_for_add_image). Live gdb-967 + AOSKit probe verified zero SIGTRAP, HTTP 200/401, com.apple.iCloudHelper survives. Caveats: 2FA <Password><6DigitCode>, App-Specific Passwords for Mail/Contacts/Calendar, no new Apple ID creation on 10.8.5.",
+      "sha256": "c708ec0dc4f35d3c17c3ed84cc62e9cec9b44dd5a1a5ae29c042e3c4d0f4417e"
+    },
+    "ofc_appstore_fix": {
+      "rc1_version": "v2.0.1",
+      "legacy_version": "new",
+      "path": "tools/ofc_appstore_fix.py",
+      "test_path": "tools/test_ofc_appstore_fix.py",
+      "mdfix_dylib_path": "tools/appstore_ppc/ofc_commerce_mdfix.dylib",
+      "mdfix_dylib_sha256": "96c20110ccd8fb60adfa658f828553688cad2c1131b6712e79333bc43d290ea3",
+      "dossier_path": "docs/195_OSX_10_8_5_PPC_iCloud_AOSKit_NAC_and_AppStore_CommerceKit_Dossier.md",
+      "status": "live_verified_rc1_dogfood_14_of_16_pass",
+      "notes": "Injects ofc_commerce_mdfix.dylib (x86_64 compat 1.0.0, _dyld_register_func_for_add_image) into both root64 CommerceKit (pad_remaining=1720) and storeagent to signal CKSoftwareMap _mdSemaphore / ISSoftwareMap _loadSemaphore immediately when Spotlight (mds) is quarantined. Live reroute64 probe verified (<100ms, 0 new timeouts, bag_http=200).",
+      "sha256": "aca43549bcef5f599274ddfeda78a6fb8e896c2a489b9ac9460f41f2720a9516"
+    },
+    "ofc_keychain_certs": {
+      "rc1_version": "v2.0.1",
+      "legacy_version": "new",
+      "path": "tools/ofc_keychain_certs.py",
+      "test_path": "tools/test_ofc_keychain_certs.py",
+      "dossier_path": "docs/196_OSX_10_8_5_PPC_Sharing_Writeconfig_ARD_and_Keychain_CA_Dossier.md",
+      "status": "live_verified_rc1_dogfood_14_of_16_pass",
+      "notes": "Strictly additive modern Root CA installer (pure-Python ASN.1 DER X.509 parser, zero fork spinlock, 1.226s on Py2.6, removed_count=0 enforced). Live G5 Quad: SystemRootCertificates 258->258, System.keychain 5->38 (+33 added, 291 unique), /etc/ssl/cert.pem 5->118 (+113 appended).",
+      "sha256": "cc3c4d9836af21f0780c62ac37562c5a46815561a574c83fba40c2624b5f59ff"
+    },
+    "ofc_internet_accounts_fix": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "new",
+      "path": "tools/ofc_internet_accounts_fix.py",
+      "test_path": "tools/test_ofc_internet_accounts_fix.py",
+      "mail_bundle_sha256": "9e957e517c0dd48b39e72a3610f65e4b68614391287b29fb8f6de89b2ad4c780",
+      "addressbook_bundle_sha256": "6c2f21acd855269e5346a0b223135b099223e4ffe1ddb94d5dd26bfd1a0d65e0",
+      "notes_bundle_sha256": "91c2a531a0214407a287ab0049d58e62349435c25a10789c4d28fc9a5076aeb8",
+      "dossier_path": "docs/197_OSX_10_8_5_PPC_InternetAccounts_IMAP_CalDAV_CardDAV_and_Local_LLM_Eval_Dossier.md",
+      "status": "live_verified_rc1_dogfood_15_of_17_pass",
+      "notes": "Installs native PPC32 dual-mode GC (-fobjc-gc, __image_info=0x2) MH_BUNDLE plugins for Mail, AddressBook, and Notes into /System/Library/InternetAccounts/ (resolving IAPluginManager couldn't create bundle). Live verified 5/5 principal classes and native CFStream/CFNetwork TLS to imap.mail.me.com:993, smtp.mail.me.com:587, contacts.icloud.com, and caldav.icloud.com.",
+      "sha256": "ba995ed43b155bf2ca9a25b370980638ade28f2750187239bc78c0cca3abc16d"
+    },
+    "ofc_osx_sharing_fix": {
+      "path": "tools/ofc_osx_sharing_fix.py",
+      "writeconfigd_sha256": "2e444dfc02e3fd52b308e5b187c74d52a4997d814ee02e6a61baf569b29e8d16",
+      "ab_lockfile_shim_sha256": "0bbf3369692636ee49828511194932d18a4a7aa2f4a9935734b6a79d74f61277",
+      "dossier_path": "docs/196_OSX_10_8_5_PPC_Sharing_Writeconfig_ARD_and_Keychain_CA_Dossier.md",
+      "status": "live_verified_rfb_5900_and_dogfood_14"
+    },
+    "ofc_github_exporter": {
+      "rc1_version": "v2.0.0",
+      "legacy_version": "new",
+      "path": "tools/export_public_github.py",
+      "test_path": "tools/test_export_public_github.py",
+      "sha256": "d110e1bf50e1909f93c3ba64805ade7baf1dc43a0c15ac9e7a62645e3cc8204d",
+      "status": "selftest_dry_run_verified_ready_for_public_cut",
+      "notes": "Allowlist-only sanitized orphan exporter for Jeff-Dauber/Open-Firmware-Crawler (zero secrets/binaries/raw dumps)."
+    },
+    "ofc_applepushserviced_disabled": {
+      "rc1_version": "v2.0.0",
+      "status": "disabled_persistently_live",
+      "notes": "com.ofc.applepushserviced Disabled=true in both plist and overrides.plist to eliminate apsd respawn loop."
+    }
+  },
+  "desktop_ofc_tools_layout": {
+    "target_path": "/Users/Shared/OFC Tools (linked to ~/Desktop/OFC Tools)",
+    "subfolders": [
+      "Mission Control/",
+      "Target Scripts/",
+      "UI-Invoked Helpers/",
+      "Debug & Diagnostics/",
+      "Apps & Visuals/",
+      "UNTESTED/"
+    ],
+    "visual_assets": [
+      "assets/ofc_desktop_wallpaper_v1.jpg",
+      "tools/ofc_cybergrid_saver/OFC_CyberGrid.saver"
+    ],
+    "untested_items": [
+      "live_session/ofc_universal_gpu_pkg.py",
+      "AGP G5 (PowerMac7,2 / PowerMac7,3 / PowerMac9,1) support notes"
+    ]
+  },
+  "macports_target_dev_pack": {
+    "status": "verified_on_quad_documented",
+    "packages": [
+      "radare2 5.9.8 (BE-fixed libr_util.dylib; rasm2 -d decode PASS, rasm2 -e PPC asm XFAIL without vasm)",
+      "gdb (gdb-967 Apple Leopard PPC32; -gdwarf-2 PASS, -gstabs offset-0x0 first-fn N_SLINE XFAIL)",
+      "gcc/g++ 10.5.0 + ld64-253.9 non-LTO wrapper + CRT",
+      "cmake 3.31.3 + ninja 1.12.1",
+      "curl 8.11.1 TLS 1.3 wrapper",
+      "ffmpeg 6.1.2, ffprobe, yt-dlp, flac, zstd, iperf3, socat, unrar, python3, openssl3, sqlite3, pkg-config, git"
+    ]
+  },
+  "hardware_support": {
+    "PowerMac11,2_quad": {
+      "tier": "Tier 1 (Primary Verified)",
+      "cpus": "4 cores (2x PPC970MP dual-core cards A+B)",
+      "ram_tested": "6,144 MB (4x 1GB EDGE + 4x 512MB Micron 53EB9); 8 GB target",
+      "bootrom": "5.2.7f1",
+      "satn": true,
+      "lcs": true,
+      "os_support": [
+        "10.5.8",
+        "10.8.5 OFC (v2 RC1)"
+      ]
+    },
+    "PowerMac11,2_dual_card_b_disabled": {
+      "tier": "Tier 2 (Planned / Unverified)",
+      "cpus": "2 cores (CPU Card A only; Card B disabled via OF/physical)",
+      "ram_tier": "Tier 1 or 2 depending on populated DIMMs",
+      "bootrom": "5.2.7f1",
+      "satn": "single-card (guard sat@b2 absence)",
+      "lcs": true,
+      "os_support": [
+        "10.5.8",
+        "10.8.5 OFC (v2 RC1)"
+      ]
+    },
+    "PowerMac11,2_single_core_profile": {
+      "tier": "Tier 2 (Software Profile Inheritance / Unverified)",
+      "cpus": "1 active core (inherited from PowerMac12,1 single-core tuning)",
+      "ram_tier": "dynamic via hw.memsize",
+      "notes": "Inherits dom.ipc.processCount=1 + browser.tabs.remote.autostart=false + sat@b0/b2 guards"
+    },
+    "PowerMac12,1_imac_g5_isight_20": {
+      "tier": "Tier 2 (10.5.8 Live Verified; 10.8.5 Sanity Pending)",
+      "cpus": "1 core (PPC970FX)",
+      "ram_typical": "1.5-2.0 GB (Tier 0)",
+      "bootrom": "5.2.6f1",
+      "satn": false,
+      "lcs": false,
+      "os_support": [
+        "10.5.8 (live hd:3)",
+        "10.8.5 OFC (v2 RC1) sanity pending"
+      ]
+    },
+    "PowerMac8,1_8,2_imac_g5_agp": {
+      "tier": "Tier 3 (Experimental / Untested)",
+      "bootrom": "5.2.2f2 / 5.2.5f1",
+      "satn": false,
+      "notes": "Schematics only; community tester wanted"
+    },
+    "PowerMac7,2_7,3_9,1_agp_g5": {
+      "tier": "Tier 3 (UNTESTED \u2014 Staged in OFC Tools/UNTESTED/)",
+      "cpus": "1-2 cores (PPC970 / PPC970FX, AGP 8x)",
+      "satn": false,
+      "os_support": [
+        "10.5.8",
+        "10.8.5 OFC (v2 RC1) \u2014 UNTESTED"
+      ],
+      "notes": "Marked UNTESTED; AGP G5 support notes & thermal guard LCS pump guard (PowerMac7,3) staged under OFC Tools/UNTESTED/. Community tester wanted."
+    },
+    "PowerMac6,3_imac_g4_20": {
+      "tier": "Toolkit Only (NO 10.8.5)",
+      "cpus": "PPC7447/7455 32-bit only (no MSR[SF]/SLB/HTAB64/DART)",
+      "os_support": [
+        "10.4.11 / 10.5.8 + OFC-BIOS/OFC-Link/ROM ripper only"
+      ]
+    }
+  },
+  "nvram_contract": {
+    "boot-device": {
+      "safe": "hd:N,\\\\:tbxi",
+      "trap": "Never use single-backslash explicit BootX path (FailToBoot(2) hang)"
+    },
+    "boot-args": {
+      "safe": "fn=1 wcte=1 (quiet graphical default; OF 3.x BootX ignores com.apple.Boot.plist)",
+      "trap": "-f in NVRAM is read AFTER LoadKernelCache; verbose -v KDP remains selectable via [A] in BIOS [F2]"
+    },
+    "load-size": {
+      "safe": "ABSENT (delete with $delenv / nvram -d + reset-all)",
+      "trap": "Any value triggers FirmWorks bytes-var shadow breaking BootX"
+    },
+    "aapl,debug-mb": {
+      "safe": "ABSENT (delete with $delenv / nvram -d)",
+      "trap": "\"show\" skips AAPL,boot-display -> silent Exit()"
+    },
+    "oc5-unlocked": {
+      "safe": "0 (locked default)",
+      "trap": "Scope lock: keep [F5] OC locked in RC1"
+    },
+    "ofc-mem-profile": {
+      "safe": "optional read-only rescue override (auto|stock-disk|turbo-ram)",
+      "trap": "Primary config lives in /etc/ofc_mem_profile"
+    },
+    "use-nvramrc?": {
+      "safe": "true (required for 42B SCOM cure + Stage-0)",
+      "trap": "PRAM reset clears nvramrc & drops 1.25 GHz cure"
+    }
+  },
+  "rc1_dogfood_summary": "15/17 PASS, 2 XFAIL_KNOWN (gdb-967 offset-0x0 stabs, r2 rasm2 decode-only), 0 FAIL, 0 SKIP",
+  "rc1_dmg_selftest": "PASS (turnkey Darwin 9/12 bake-in: quiet fn=1 wcte=1, 12B _vc_blit_rect spinner fix, LICENSES/, DMG-specific legal notices, OFC-Net v2.29.0, OFC-Companion v2.1.2, Install OFC-BIOS.app v2.2.0 + helper v2.2.1, all live 10.8.5 fixes, full /opt/ofc_ports & /opt/local dev/debug suite), zero lab leaks",
+  "community_dmg": {
+    "filename": "OFC-ML-PPC-10.8.5-OFC2-RC1.dmg",
+    "bytes": 5964625047,
+    "md5": "c69e37245cff3ee22819419a1995d63f",
+    "sha256": "93ef9d54637860b06ccb4161172344e2e87918012476b375ca51d4f3a7661669",
+    "hfs_crc32": "900F2DEA",
+    "image_crc32": "77628B19",
+    "extensions_mkext_bytes": 14314052,
+    "built_on": "Mac OS X 10.5.8 (9L31a / Darwin 9.8.0)",
+    "clean_install_verified": "prior RC1 build verified via disk0s5 asr restore + boot (60.7s) + blank-PRAM Install OFC-BIOS auto-boot; final rebuilt image includes 12B _vc_blit_rect spinner fix, LICENSES/, DMG-specific legal notices & <THIRD_PARTY_GAME> Cocoa gate wrapper"
+  },
+  "sdk_version": "2.4.0",
+  "install_ofc_bios_app": {
+    "version": "2.2.0",
+    "source": "tools/ofc_bios_installer/OFCBiosInstaller.m",
+    "helper": "tools/ofc_bios_nvram_helper.py",
+    "helper_version": "2.2.1",
+    "blank_pram_safe": true,
+    "nvramrc_bytes_quad": 589,
+    "allowed_models": ["PowerMac7,2", "PowerMac7,3", "PowerMac8,1", "PowerMac8,2", "PowerMac9,1", "PowerMac11,2", "PowerMac12,1"],
+    "hardware_guard": true,
+    "damage_disclaimer_popup": true,
+    "preserves_quad_scom_cure": true
+  },
+  "public_export_dry_run": "v2.4.0: 457 files, 9,336,374 B, 0 violations"
+}

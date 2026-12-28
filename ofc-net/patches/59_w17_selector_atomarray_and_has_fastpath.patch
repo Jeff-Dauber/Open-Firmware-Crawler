@@ -1,0 +1,62 @@
+--- a/platform/layout/style/nsCSSRuleUtils.cpp
++++ b/platform/layout/style/nsCSSRuleUtils.cpp
+@@ -9,6 +9,7 @@
+ #include "mozilla/dom/HTMLSlotElement.h"
+ #include "mozilla/dom/ShadowRoot.h"
+ #include "nsIMozBrowserFrame.h"
++#include "nsAttrValueInlines.h"
+ #include "nsGkAtoms.h"
+ #include "nsRuleWalker.h"
+ #include "nsStyleUtil.h"
+@@ -760,8 +761,8 @@
+     const bool isCaseSensitive =
+       aTreeMatchContext.mCompatMode != eCompatibility_NavQuirks;
+ 
+-    // OFC-Net WP-4I: Inline single-class eAtom fast-path to bypass
+-    // out-of-line nsAttrValue::Contains() on the common case.
++    // OFC-Net WP-4I + W17.1: Inline eAtom and eAtomArray fast-paths to bypass
++    // out-of-line nsAttrValue::Contains() (6.4% of W17 CNN th[0]).
+     if (isCaseSensitive && elementClasses->Type() == nsAttrValue::eAtom) {
+       nsIAtom* singleClass = elementClasses->GetAtomValue();
+       do {
+@@ -770,6 +771,22 @@
+         }
+         classList = classList->mNext;
+       } while (classList);
++    } else if (isCaseSensitive &&
++               elementClasses->Type() == nsAttrValue::eAtomArray) {
++      const nsAttrValue::AtomArray* arr = elementClasses->GetAtomArrayValue();
++      const nsCOMPtr<nsIAtom>* elems = arr->Elements();
++      const uint32_t len = arr->Length();
++      do {
++        nsIAtom* want = classList->mAtom;
++        uint32_t i = 0;
++        while (i < len && elems[i].get() != want) {
++          ++i;
++        }
++        if (i == len) {
++          return false;
++        }
++        classList = classList->mNext;
++      } while (classList);
+     } else {
+       while (classList) {
+         if (!elementClasses->Contains(
+@@ -1759,12 +1776,15 @@
+   if (aTreeMatchContext.mForStyling) {
+     // OFC-Net WP-4C: Guard SetProperty so repeated :has() checks do not
+     // churn the DOM property table once marked.
+-    if (!aAnchor->GetProperty(nsGkAtoms::hasSelectorDependency)) {
++    if (!aAnchor->HasProperties() ||
++        !aAnchor->GetProperty(nsGkAtoms::hasSelectorDependency)) {
+       aAnchor->SetProperty(nsGkAtoms::hasSelectorDependency,
+                            reinterpret_cast<void*>(1));
+     }
+     nsIContent* parent = aAnchor->GetParent();
+-    if (parent && !parent->GetProperty(nsGkAtoms::hasSelectorDependency)) {
++    if (parent &&
++        (!parent->HasProperties() ||
++         !parent->GetProperty(nsGkAtoms::hasSelectorDependency))) {
+       parent->SetProperty(nsGkAtoms::hasSelectorDependency,
+                           reinterpret_cast<void*>(1));
+     }

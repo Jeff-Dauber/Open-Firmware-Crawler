@@ -1,0 +1,385 @@
+--- a/platform/layout/style/CSSVariableDeclarations.cpp
++++ b/platform/layout/style/CSSVariableDeclarations.cpp
+@@ -383,6 +383,14 @@
+   auto& revertSources = aRuleData->mVariables->mRevertLayerSources;
+   auto& revertFallbacks = aRuleData->mVariables->mRevertLayerFallbacks;
+ 
++  // OFC-Net W17.2: Pre-size destination table when empty to avoid repeated
++  // PLDHashTable::ChangeTable rehashes on large :root custom-property blocks.
++  const uint32_t srcCount = mVariables.Count();
++  if (variables.Count() == 0 && srcCount > 16) {
++    nsDataHashtable<nsStringHashKey, nsString> sized(srcCount);
++    variables.SwapElements(sized);
++  }
++
+   for (auto iter = mVariables.Iter(); !iter.Done(); iter.Next()) {
+     const nsAString& name = iter.Key();
+     const nsString& value = iter.UserData();
+@@ -390,11 +398,12 @@
+     const bool hasRevertFallbacks = revertFallbacks.Count() != 0;
+     const bool isRevertLayer = IsRevertLayerValue(value);
+     const bool mightResolveRevert =
+-      isRevertLayer || ValueMightResolveToRevertLayer(value);
+-
+-    // OFC-Net W17.1: 99.9% fast path when revert-layer is not in play.
+-    // Avoids SetRevertLayerData() alloc/int formatting, nsString copy/Finalize,
+-    // double Get+Put hash lookups, and empty revert-layer table lookups/removes.
++      isRevertLayer ||
++      (value.Length() >= 12 &&
++       value.Find(NS_LITERAL_STRING("revert-layer")) != kNotFound);
++
++    // OFC-Net W17.2: True single-lookup PutEntry() (bypasses GetOrInsert's
++    // double GetEntry+PutEntry s_HashKey bug) on the non-revert-layer path.
+     if (MOZ_LIKELY(!isRevertLayer && !mightResolveRevert && !hasRevertSources)) {
+       const uint32_t prevCount = variables.Count();
+       nsString& slot = variables.GetOrInsert(name);
+@@ -491,6 +500,9 @@
+                                              const CSSVariableValues* aInherited,
+                                              CSSVariableValues* aOutput) const
+ {
++  if (MOZ_LIKELY(mRevertLayerSources.Count() == 0)) {
++    return;
++  }
+   for (auto iter = mRevertLayerSources.ConstIter();
+        !iter.Done(); iter.Next()) {
+     const nsAString& name = iter.Key();
+--- a/platform/layout/style/CSSVariableValues.cpp
++++ b/platform/layout/style/CSSVariableValues.cpp
+@@ -149,7 +149,8 @@
+                        nsCSSTokenSerializationType aFirstToken,
+                        nsCSSTokenSerializationType aLastToken)
+ {
+-  // OFC-Net WP-4B (pair with 60_nsbasehashtable_getorinsert_single_lookup.patch).
++  // OFC-Net W17.2: True single-lookup PutEntry() (avoids GetOrInsert's
++  // double GetEntry+PutEntry s_HashKey lookup).
+   size_t prevCount = mVariableIDs.Count();
+   size_t& id = mVariableIDs.GetOrInsert(aName);
+   if (mVariableIDs.Count() != prevCount) {
+--- a/platform/layout/style/CSSVariableResolver.cpp
++++ b/platform/layout/style/CSSVariableResolver.cpp
+@@ -202,65 +202,96 @@
+     return;
+   }
+ 
+-  // OFC-Net: pre-size variable arrays to avoid repeated reallocs on large
+-  // inherited custom-property sets (e.g. modern CNN/Reddit Shadow DOM trees).
++  // OFC-Net W17.2: Pre-size to inherited + specified count, and preload
++  // mOutput from *aInherited so untouched inherited variables never hit
++  // ResolveVariable / mOutput->Put / VarFingerprint / s_HashKey again.
+   size_t inheritedCount = aInherited->Count();
+-  if (inheritedCount > 0) {
+-    mVariables.SetCapacity(inheritedCount + 16);
+-    mOutput->Reserve(inheritedCount + 16);
+-    if (mVariableIDs.Count() == 0) {
++  size_t specifiedCount = aSpecified->Count();
++  size_t totalHint = inheritedCount + specifiedCount;
++  bool outputPreloaded = false;
++  if (totalHint > 0) {
++    mVariables.SetCapacity(totalHint);
++    if (mVariableIDs.Count() == 0 && totalHint > 16) {
+       nsDataHashtable<nsStringHashKey, size_t> sized(
+-        static_cast<uint32_t>(inheritedCount + 16));
++        static_cast<uint32_t>(totalHint));
+       mVariableIDs.SwapElements(sized);
++    }
++    if (mOutput != aInherited && inheritedCount > 0 && mOutput->Count() == 0) {
++      *mOutput = *aInherited;
++      mOutput->Reserve(totalHint);
++      outputPreloaded = true;
++    } else {
++      mOutput->Reserve(totalHint);
+     }
+   }
+ 
+   aInherited->AddVariablesToResolver(this);
+   aSpecified->AddVariablesToResolver(this);
+ 
++  size_t n = mVariables.Length();
++  bool anySpecified = false;
++  if (outputPreloaded) {
++    for (size_t id = 0; id < n; id++) {
++      if (mVariables[id].mWasInherited) {
++        mVariables[id].mResolved = true;
++      } else {
++        anySpecified = true;
++      }
++    }
++    // If aSpecified only held inherit/unset/revert/revert-layer, we are done.
++    if (!anySpecified) {
++#ifdef DEBUG
++      mResolved = true;
++#endif
++      return;
++    }
++  }
++
+   // First we look at each variable's value and record which other variables
+   // it references.
+-  size_t n = mVariables.Length();
+   mReferences.SetLength(n);
+   EnumerateVariableReferencesData data(*this);
+   for (size_t id = 0; id < n; id++) {
++    if (mVariables[id].mWasInherited || mVariables[id].mValue.IsEmpty()) {
++      continue;
++    }
+     data.Reset();
+-    if (!mVariables[id].mWasInherited &&
+-        !mVariables[id].mValue.IsEmpty()) {
+-      if (mParser.EnumerateVariableReferences(mVariables[id].mValue,
+-                                              RecordVariableReference,
+-                                              &data)) {
+-        // OFC-Net WP-4A: Copy only actually referenced sparse IDs (O(deg),
+-        // not O(n^2) full-table scan).
+-        const nsTArray<size_t>& found = data.FoundIDs();
+-        if (!found.IsEmpty()) {
+-          mReferences[id].AppendElements(found);
+-        }
+-        // If a variable references itself, it is invalid.  (RemoveCycles
+-        // does not check for cycles consisting of a single variable, so we
+-        // check here.)
+-        if (data.HasReferenceToVariable(id)) {
+-          mVariables[id].mValue.Truncate();
+-        }
+-        // Also record whether it referenced any variables that don't exist
+-        // in the resolver, so that we can ensure we still resolve its value
+-        // in ResolveVariable, even though its mReferences list is empty.
+-        mVariables[id].mReferencesNonExistentVariable =
+-          data.ReferencesNonExistentVariable();
+-      } else {
+-        MOZ_ASSERT(false, "EnumerateVariableReferences should not have failed "
+-                          "if we previously parsed the specified value");
+-        mVariables[id].mValue.Truncate(0);
+-      }
++    if (mParser.EnumerateVariableReferences(mVariables[id].mValue,
++                                            RecordVariableReference,
++                                            &data)) {
++      // OFC-Net WP-4A: Copy only actually referenced sparse IDs (O(deg),
++      // not O(n^2) full-table scan).
++      const nsTArray<size_t>& found = data.FoundIDs();
++      if (!found.IsEmpty()) {
++        mReferences[id].AppendElements(found);
++      }
++      // If a variable references itself, it is invalid.  (RemoveCycles
++      // does not check for cycles consisting of a single variable, so we
++      // check here.)
++      if (data.HasReferenceToVariable(id)) {
++        mVariables[id].mValue.Truncate();
++      }
++      // Also record whether it referenced any variables that don't exist
++      // in the resolver, so that we can ensure we still resolve its value
++      // in ResolveVariable, even though its mReferences list is empty.
++      mVariables[id].mReferencesNonExistentVariable =
++        data.ReferencesNonExistentVariable();
++    } else {
++      MOZ_ASSERT(false, "EnumerateVariableReferences should not have failed "
++                        "if we previously parsed the specified value");
++      mVariables[id].mValue.Truncate(0);
+     }
+   }
+ 
+   // Next we remove any cycles in variable references using Tarjan's strongly
+   // connected components finding algorithm, setting variables in cycles to
+-  // have an invalid value.
++  // have an invalid value. Inherited variables are already resolved/acyclic
++  // and nodes with empty mReferences cannot participate in a >=2-node cycle.
+   mNextIndex = 1;
+   for (size_t id = 0; id < n; id++) {
+-    if (!mVariables[id].mIndex) {
++    if (!mVariables[id].mWasInherited &&
++        !mReferences[id].IsEmpty() &&
++        !mVariables[id].mIndex) {
+       RemoveCycles(id);
+       MOZ_ASSERT(mStack.IsEmpty());
+     }
+@@ -288,7 +319,8 @@
+ {
+   MOZ_ASSERT(!mResolved);
+ 
+-  // OFC-Net WP-4B (pair with 60_nsbasehashtable_getorinsert_single_lookup.patch).
++  // OFC-Net W17.2: True single-lookup PutEntry() (avoids GetOrInsert's
++  // double GetEntry+PutEntry s_HashKey lookup).
+   size_t prevCount = mVariableIDs.Count();
+   size_t& id = mVariableIDs.GetOrInsert(aVariableName);
+   if (mVariableIDs.Count() != prevCount) {
+--- a/platform/layout/style/RuleCascadeData.cpp
++++ b/platform/layout/style/RuleCascadeData.cpp
+@@ -664,12 +664,33 @@
+     }
+   }
+   if (classCount > 0 && mClassTable.EntryCount() > 0) {
+-    for (int32_t index = 0; index < classCount; ++index) {
++    // OFC-Net W17.2: Inline eAtom and eAtomArray direct atom access.
++    if (classList->Type() == nsAttrValue::eAtom) {
+       auto entry = static_cast<RuleHashTableEntry*>(
+-        mClassTable.Search(classList->AtomAt(index)));
++        mClassTable.Search(classList->GetAtomValue()));
+       if (entry) {
+         mEnumList[valueCount++] = ToEnumData(entry->mRules);
+         RULE_HASH_STAT_INCREMENT_LIST_COUNT(entry->mRules, mElementClassCalls);
++      }
++    } else if (classList->Type() == nsAttrValue::eAtomArray) {
++      const nsAttrValue::AtomArray* arr = classList->GetAtomArrayValue();
++      const nsCOMPtr<nsIAtom>* elems = arr->Elements();
++      for (int32_t index = 0; index < classCount; ++index) {
++        auto entry = static_cast<RuleHashTableEntry*>(
++          mClassTable.Search(elems[index].get()));
++        if (entry) {
++          mEnumList[valueCount++] = ToEnumData(entry->mRules);
++          RULE_HASH_STAT_INCREMENT_LIST_COUNT(entry->mRules, mElementClassCalls);
++        }
++      }
++    } else {
++      for (int32_t index = 0; index < classCount; ++index) {
++        auto entry = static_cast<RuleHashTableEntry*>(
++          mClassTable.Search(classList->AtomAt(index)));
++        if (entry) {
++          mEnumList[valueCount++] = ToEnumData(entry->mRules);
++          RULE_HASH_STAT_INCREMENT_LIST_COUNT(entry->mRules, mElementClassCalls);
++        }
+       }
+     }
+   }
+@@ -1276,20 +1297,64 @@
+     if (elementClasses) {
+       int32_t atomCount = elementClasses->GetAtomCount();
+       if (atomCount > 0) {
+-        nsTHashtable<nsPtrHashKey<nsIAtom>> otherClassesTable;
+-        if (otherClasses) {
+-          int32_t otherClassesCount = otherClasses->GetAtomCount();
+-          for (int32_t i = 0; i < otherClassesCount; ++i) {
+-            otherClassesTable.PutEntry(otherClasses->AtomAt(i));
+-          }
+-        }
+-        for (int32_t i = 0; i < atomCount; ++i) {
+-          nsIAtom* curClass = elementClasses->AtomAt(i);
+-          if (!otherClassesTable.Contains(curClass)) {
++        int32_t otherClassesCount = otherClasses ? otherClasses->GetAtomCount() : 0;
++        // OFC-Net W17.2: Avoid heap-allocating nsTHashtable for common small
++        // class lists (<= 16 classes) during class mutation restyles.
++        if (otherClassesCount == 0) {
++          for (int32_t i = 0; i < atomCount; ++i) {
++            nsIAtom* curClass = elementClasses->AtomAt(i);
+             auto entry = static_cast<AtomSelectorEntry*>(
+               mClassSelectors.Search(curClass));
+             if (entry) {
+               EnumerateSelectors(entry->mSelectors, aEnumData);
++            }
++          }
++        } else if (otherClassesCount <= 16 &&
++                   (otherClasses->Type() == nsAttrValue::eAtom ||
++                    otherClasses->Type() == nsAttrValue::eAtomArray)) {
++          nsIAtom* singleOther =
++            otherClasses->Type() == nsAttrValue::eAtom
++              ? otherClasses->GetAtomValue()
++              : nullptr;
++          const nsCOMPtr<nsIAtom>* otherElems =
++            otherClasses->Type() == nsAttrValue::eAtomArray
++              ? otherClasses->GetAtomArrayValue()->Elements()
++              : nullptr;
++          for (int32_t i = 0; i < atomCount; ++i) {
++            nsIAtom* curClass = elementClasses->AtomAt(i);
++            bool found = false;
++            if (singleOther) {
++              found = (curClass == singleOther);
++            } else {
++              for (int32_t j = 0; j < otherClassesCount; ++j) {
++                if (otherElems[j].get() == curClass) {
++                  found = true;
++                  break;
++                }
++              }
++            }
++            if (!found) {
++              auto entry = static_cast<AtomSelectorEntry*>(
++                mClassSelectors.Search(curClass));
++              if (entry) {
++                EnumerateSelectors(entry->mSelectors, aEnumData);
++              }
++            }
++          }
++        } else {
++          nsTHashtable<nsPtrHashKey<nsIAtom>> otherClassesTable(
++            static_cast<uint32_t>(otherClassesCount));
++          for (int32_t i = 0; i < otherClassesCount; ++i) {
++            otherClassesTable.PutEntry(otherClasses->AtomAt(i));
++          }
++          for (int32_t i = 0; i < atomCount; ++i) {
++            nsIAtom* curClass = elementClasses->AtomAt(i);
++            if (!otherClassesTable.Contains(curClass)) {
++              auto entry = static_cast<AtomSelectorEntry*>(
++                mClassSelectors.Search(curClass));
++              if (entry) {
++                EnumerateSelectors(entry->mSelectors, aEnumData);
++              }
+             }
+           }
+         }
+--- a/platform/layout/style/nsCSSRuleUtils.cpp
++++ b/platform/layout/style/nsCSSRuleUtils.cpp
+@@ -1406,16 +1406,17 @@
+             matchAttribute,
+             attr->mValue,
+             attr->IsValueCaseSensitive(isHTML) ? eCaseMatters : eIgnoreCase);
+-        } else if (!targetElement->HasAttr(attr->mNameSpace, matchAttribute)) {
+-          result = false;
+-        } else if (attr->mFunction != NS_ATTR_FUNC_SET) {
+-          nsAutoString value;
+-#ifdef DEBUG
+-          bool hasAttr =
+-#endif
+-            targetElement->GetAttr(attr->mNameSpace, matchAttribute, value);
+-          NS_ASSERTION(hasAttr, "HasAttr lied");
+-          result = AttrMatchesValue(attr, value, isHTML);
++        } else {
++          // OFC-Net W17.2: Single GetParsedAttr lookup instead of HasAttr+GetAttr.
++          const nsAttrValue* val =
++            targetElement->GetParsedAttr(matchAttribute, attr->mNameSpace);
++          if (!val) {
++            result = false;
++          } else if (attr->mFunction != NS_ATTR_FUNC_SET) {
++            nsAutoString value;
++            val->ToString(value);
++            result = AttrMatchesValue(attr, value, isHTML);
++          }
+         }
+ 
+         attr = attr->mNext;
+--- a/platform/dom/base/nsAttrAndChildArray.cpp
++++ b/platform/dom/base/nsAttrAndChildArray.cpp
+@@ -292,23 +292,27 @@
+ const nsAttrValue*
+ nsAttrAndChildArray::GetAttr(nsIAtom* aLocalName, int32_t aNamespaceID) const
+ {
+-  uint32_t i, slotCount = AttrSlotCount();
++  // OFC-Net W17.2: Hoist mImpl, slotCount, and ATTRS(mImpl) out of hot loop.
++  if (!mImpl) {
++    return nullptr;
++  }
++  uint32_t slotCount = mImpl->mAttrAndChildCount & ATTRCHILD_ARRAY_ATTR_SLOTS_COUNT_MASK;
++  InternalAttr* attrs = ATTRS(mImpl);
+   if (aNamespaceID == kNameSpaceID_None) {
+-    // This should be the common case so lets make an optimized loop
+-    for (i = 0; i < slotCount && AttrSlotIsTaken(i); ++i) {
+-      if (ATTRS(mImpl)[i].mName.Equals(aLocalName)) {
+-        return &ATTRS(mImpl)[i].mValue;
++    for (uint32_t i = 0; i < slotCount && !attrs[i].mName.Equals(static_cast<nsIAtom*>(nullptr)); ++i) {
++      if (attrs[i].mName.Equals(aLocalName)) {
++        return &attrs[i].mValue;
+       }
+     }
+ 
+-    if (mImpl && mImpl->mMappedAttrs) {
++    if (mImpl->mMappedAttrs) {
+       return mImpl->mMappedAttrs->GetAttr(aLocalName);
+     }
+   }
+   else {
+-    for (i = 0; i < slotCount && AttrSlotIsTaken(i); ++i) {
+-      if (ATTRS(mImpl)[i].mName.Equals(aLocalName, aNamespaceID)) {
+-        return &ATTRS(mImpl)[i].mValue;
++    for (uint32_t i = 0; i < slotCount && !attrs[i].mName.Equals(static_cast<nsIAtom*>(nullptr)); ++i) {
++      if (attrs[i].mName.Equals(aLocalName, aNamespaceID)) {
++        return &attrs[i].mValue;
+       }
+     }
+   }

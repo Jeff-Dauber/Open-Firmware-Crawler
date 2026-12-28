@@ -1,0 +1,26 @@
+diff --git a/layout/style/moz.build b/layout/style/moz.build
+--- a/layout/style/moz.build
++++ b/layout/style/moz.build
+@@ -245,3 +245,8 @@
+         'nsCSSPropsGenerated.inc.in',
+         'PythonCSSProps.h',
+     ]
++
++# WP-3C: Promote CSS selector/style hot path to -O3 on PPC970 Darwin.
++# Note: -fno-semantic-interposition is omitted (ELF-only; Darwin Mach-O ld64 uses two-level namespace).
++if CONFIG['CPU_ARCH'].startswith('ppc') and CONFIG['GNU_CC']:
++    CXXFLAGS += ['-O3']
+diff --git a/xpcom/string/moz.build b/xpcom/string/moz.build
+--- a/xpcom/string/moz.build
++++ b/xpcom/string/moz.build
+@@ -60,6 +60,9 @@
+ if CONFIG['HAVE_ALTIVEC']:
+     DEFINES['HAVE_ALTIVEC'] = True
+     SOURCES += ['nsUTF8UtilsVMX.cpp']
+-    SOURCES['nsUTF8UtilsVMX.cpp'].flags += ['-maltivec']
++    SOURCES['nsUTF8UtilsVMX.cpp'].flags += ['-O3', '-maltivec']
++
++if CONFIG['CPU_ARCH'].startswith('ppc') and CONFIG['GNU_CC']:
++    CXXFLAGS += ['-O3']
+ 
+ FINAL_LIBRARY = 'xul'

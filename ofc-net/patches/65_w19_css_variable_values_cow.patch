@@ -1,0 +1,651 @@
+--- a/platform/layout/style/CSSVariableValues.h
++++ b/platform/layout/style/CSSVariableValues.h
+@@ -7,8 +7,10 @@
+ #ifndef mozilla_CSSVariableValues_h
+ #define mozilla_CSSVariableValues_h
+ 
++#include "mozilla/RefPtr.h"
+ #include "nsCSSScanner.h"
+ #include "nsDataHashtable.h"
++#include "nsISupportsImpl.h"
+ #include "nsTArray.h"
+ 
+ namespace mozilla {
+@@ -20,9 +22,7 @@
+ public:
+   CSSVariableValues();
+   CSSVariableValues(const CSSVariableValues& aOther);
+-#ifdef DEBUG
+   ~CSSVariableValues();
+-#endif
+   CSSVariableValues& operator=(const CSSVariableValues& aOther);
+ 
+   bool operator==(const CSSVariableValues& aOther) const;
+@@ -30,14 +30,19 @@
+     { return !(*this == aOther); }
+ 
+   /**
++   * Returns true if both objects share the exact same underlying CoW storage
++   * (including both being empty).
++   */
++  bool SharesStorageWith(const CSSVariableValues& aOther) const
++    { return mInner == aOther.mInner; }
++
++  /**
++   * Returns true if a variable with the given name exists in this set.
++   */
++  bool Has(const nsAString& aName) const;
++
++  /**
+    * Gets the value of a variable in this set of computed variables.
+-   *
+-   * @param aName The variable name (not including any "--" prefix that would
+-   *   be part of the custom property name).
+-   * @param aValue Out parameter into which the value of the variable will
+-   *   be stored.
+-   * @return Whether a variable with the given name was found.  When false
+-   *   is returned, aValue will not be modified.
+    */
+   bool Get(const nsAString& aName, nsString& aValue) const;
+ 
+@@ -45,15 +50,6 @@
+    * Gets the value of a variable in this set of computed variables, along
+    * with information on the types of tokens that appear at the start and
+    * end of the token stream.
+-   *
+-   * @param aName The variable name (not including any "--" prefix that would
+-   *   be part of the custom property name).
+-   * @param aValue Out parameter into which the value of the variable will
+-   *   be stored.
+-   * @param aFirstToken The type of token at the start of the variable value.
+-   * @param aLastToken The type of token at the en of the variable value.
+-   * @return Whether a variable with the given name was found.  When false
+-   *   is returned, aValue, aFirstToken and aLastToken will not be modified.
+    */
+   bool Get(const nsAString& aName,
+            nsString& aValue,
+@@ -62,16 +58,6 @@
+ 
+   /**
+    * Gets the name of the variable at the given index.
+-   *
+-   * Variables on this object are ordered, and that order is just determined
+-   * based on the order that they are added to the object.  A consistent
+-   * ordering is required for CSSDeclaration objects in the DOM.
+-   * CSSDeclarations expose property names as indexed properties, which need to
+-   * be stable.
+-   *
+-   * @param aIndex The index of the variable to get.
+-   * @param aName Out parameter into which the name of the variable will be
+-   *   stored.
+    */
+   void GetVariableAt(size_t aIndex, nsAString& aName) const;
+ 
+@@ -81,19 +67,13 @@
+   size_t Count() const;
+ 
+   /**
+-   * Pre-allocates storage for at least aCapacity variables to avoid
+-   * repeated PLDHashTable::ChangeTable rehashes during restyles.
++   * Pre-allocates storage for at least aCapacity variables when storage is
++   * uniquely owned (does not detach a shared CoW payload).
+    */
+   void Reserve(size_t aCapacity);
+ 
+   /**
+    * Adds or modifies an existing entry in this set of variable values.
+-   *
+-   * @param aName The variable name (not including any "--" prefix that would
+-   *   be part of the custom property name) whose value is to be set.
+-   * @param aValue The variable value.
+-   * @param aFirstToken The type of token at the start of the variable value.
+-   * @param aLastToken The type of token at the en of the variable value.
+    */
+   void Put(const nsAString& aName,
+            const nsString& aValue,
+@@ -135,6 +115,40 @@
+     nsCSSTokenSerializationType mLastToken;
+   };
+ 
++  struct Inner
++  {
++    NS_INLINE_DECL_REFCOUNTING(Inner)
++
++    Inner() : mHash(0) {}
++
++    bool IsShared() const { return mRefCnt.get() > 1; }
++
++    /**
++     * Map of variable names to IDs.  Variable IDs are indexes into
++     * mVariables.
++     */
++    nsDataHashtable<nsStringHashKey, size_t> mVariableIDs;
++
++    /**
++     * Array of variables, indexed by variable ID.
++     */
++    nsTArray<Variable> mVariables;
++
++    /**
++     * Order-independent XOR fingerprint of all stored variables for O(1)
++     * operator== rejection on distinct allocations.
++     */
++    uint32_t mHash;
++
++  private:
++    ~Inner() {}
++  };
++
++  /**
++   * Ensures mInner is non-null and uniquely owned before mutation.
++   */
++  void EnsureUnique(size_t aMinCapacity = 0);
++
+   /**
+    * Adds all the variables from aOther into this object.
+    */
+@@ -161,21 +175,10 @@
+   }
+ 
+   /**
+-   * Map of variable names to IDs.  Variable IDs are indexes into
+-   * mVariables.
+-   */
+-  nsDataHashtable<nsStringHashKey, size_t> mVariableIDs;
+-
+-  /**
+-   * Array of variables, indexed by variable ID.
+-   */
+-  nsTArray<Variable> mVariables;
+-
+-  /**
+-   * Order-independent XOR fingerprint of all stored variables for O(1)
+-   * operator== rejection on YouTube/Polymer custom-property sets.
++   * Refcounted copy-on-write payload (nullptr represents empty).
++   * Makes copying inherited :root sets and comparing equal inherited sets O(1).
+    */
+-  uint32_t mHash;
++  RefPtr<Inner> mInner;
+ };
+ 
+ } // namespace mozilla
+--- a/platform/layout/style/CSSVariableValues.cpp
++++ b/platform/layout/style/CSSVariableValues.cpp
+@@ -8,58 +8,56 @@
+ #include "CSSVariableValues.h"
+ 
+ #include "CSSVariableResolver.h"
++#include <algorithm>
+ 
+ namespace mozilla {
+ 
+ CSSVariableValues::CSSVariableValues()
+-  : mHash(0)
+ {
+   MOZ_COUNT_CTOR(CSSVariableValues);
+ }
+ 
+ CSSVariableValues::CSSVariableValues(const CSSVariableValues& aOther)
+-  : mHash(0)
++  : mInner(aOther.mInner)
+ {
+   MOZ_COUNT_CTOR(CSSVariableValues);
+-  CopyVariablesFrom(aOther);
+ }
+ 
+-#ifdef DEBUG
+ CSSVariableValues::~CSSVariableValues()
+ {
+   MOZ_COUNT_DTOR(CSSVariableValues);
+ }
+-#endif
+ 
+ CSSVariableValues&
+ CSSVariableValues::operator=(const CSSVariableValues& aOther)
+ {
+-  if (this == &aOther) {
+-    return *this;
++  if (this != &aOther) {
++    mInner = aOther.mInner;
+   }
+-
+-  mVariableIDs.Clear();
+-  mVariables.Clear();
+-  mHash = 0;
+-  CopyVariablesFrom(aOther);
+   return *this;
+ }
+ 
+ bool
+ CSSVariableValues::operator==(const CSSVariableValues& aOther) const
+ {
+-  if (this == &aOther) {
++  if (this == &aOther || mInner == aOther.mInner) {
+     return true;
+   }
+ 
+-  size_t len = mVariables.Length();
+-  if (len != aOther.mVariables.Length() || mHash != aOther.mHash) {
++  if (!mInner || !aOther.mInner) {
++    return Count() == 0 && aOther.Count() == 0;
++  }
++
++  const nsTArray<Variable>& thisVars = mInner->mVariables;
++  const nsTArray<Variable>& otherVars = aOther.mInner->mVariables;
++  size_t len = thisVars.Length();
++  if (len != otherVars.Length() || mInner->mHash != aOther.mInner->mHash) {
+     return false;
+   }
+ 
+   for (size_t thisIndex = 0; thisIndex < len; ++thisIndex) {
+-    const Variable& thisVar = mVariables[thisIndex];
+-    const Variable& sameIdxOther = aOther.mVariables[thisIndex];
++    const Variable& thisVar = thisVars[thisIndex];
++    const Variable& sameIdxOther = otherVars[thisIndex];
+     // Fast path: inherited CSSVariableValues almost always share insertion order.
+     // Compare cheap integer fields before calling UTF-16 Equals().
+     if (thisVar.mFirstToken == sameIdxOther.mFirstToken &&
+@@ -74,10 +72,10 @@
+     }
+ 
+     size_t otherIndex;
+-    if (!aOther.mVariableIDs.Get(thisVar.mVariableName, &otherIndex)) {
++    if (!aOther.mInner->mVariableIDs.Get(thisVar.mVariableName, &otherIndex)) {
+       return false;
+     }
+-    const Variable& otherVar = aOther.mVariables[otherIndex];
++    const Variable& otherVar = otherVars[otherIndex];
+     if (thisVar.mFirstToken != otherVar.mFirstToken ||
+         thisVar.mLastToken != otherVar.mLastToken ||
+         thisVar.mValue.Length() != otherVar.mValue.Length() ||
+@@ -90,34 +88,85 @@
+ }
+ 
+ void
++CSSVariableValues::EnsureUnique(size_t aMinCapacity)
++{
++  if (!mInner) {
++    mInner = new Inner();
++    if (aMinCapacity > 0) {
++      mInner->mVariables.SetCapacity(aMinCapacity);
++      if (aMinCapacity > 16) {
++        nsDataHashtable<nsStringHashKey, size_t> sized(
++          static_cast<uint32_t>(aMinCapacity));
++        mInner->mVariableIDs.SwapElements(sized);
++      }
++    }
++    return;
++  }
++
++  if (!mInner->IsShared()) {
++    return;
++  }
++
++  const nsTArray<Variable>& srcVars = mInner->mVariables;
++  size_t n = srcVars.Length();
++  size_t cap = std::max(aMinCapacity, n);
++  RefPtr<Inner> copy = new Inner();
++  if (cap > 0) {
++    copy->mVariables.SetCapacity(cap);
++    copy->mVariables.AppendElements(srcVars);
++    copy->mHash = mInner->mHash;
++    if (cap > 16) {
++      nsDataHashtable<nsStringHashKey, size_t> sized(
++        static_cast<uint32_t>(cap));
++      copy->mVariableIDs.SwapElements(sized);
++    }
++    for (size_t i = 0; i < n; i++) {
++      copy->mVariableIDs.Put(copy->mVariables[i].mVariableName, i);
++    }
++  }
++  mInner = copy.forget();
++}
++
++void
+ CSSVariableValues::Reserve(size_t aCapacity)
+ {
+-  if (aCapacity > mVariables.Capacity()) {
+-    mVariables.SetCapacity(aCapacity);
++  // OFC-Net W19: Never detach a shared CoW payload just to reserve capacity.
++  if (aCapacity == 0 || !mInner || mInner->IsShared()) {
++    return;
++  }
++  if (aCapacity > mInner->mVariables.Capacity()) {
++    mInner->mVariables.SetCapacity(aCapacity);
+   }
+-  // OFC-Net W17.1: Pre-size mVariableIDs when empty to eliminate repeated
+-  // PLDHashTable::ChangeTable rehashes (showed in W17 th0_top_pairs).
+-  if (mVariableIDs.Count() == 0 && aCapacity > 16) {
++  if (mInner->mVariableIDs.Count() == 0 && aCapacity > 16) {
+     nsDataHashtable<nsStringHashKey, size_t> sized(
+       static_cast<uint32_t>(aCapacity));
+-    mVariableIDs.SwapElements(sized);
++    mInner->mVariableIDs.SwapElements(sized);
+   }
+ }
+ 
+ size_t
+ CSSVariableValues::Count() const
+ {
+-  return mVariables.Length();
++  return mInner ? mInner->mVariables.Length() : 0;
++}
++
++bool
++CSSVariableValues::Has(const nsAString& aName) const
++{
++  return mInner && mInner->mVariableIDs.Get(aName, nullptr);
+ }
+ 
+ bool
+ CSSVariableValues::Get(const nsAString& aName, nsString& aValue) const
+ {
++  if (!mInner) {
++    return false;
++  }
+   size_t id;
+-  if (!mVariableIDs.Get(aName, &id)) {
++  if (!mInner->mVariableIDs.Get(aName, &id)) {
+     return false;
+   }
+-  aValue = mVariables[id].mValue;
++  aValue = mInner->mVariables[id].mValue;
+   return true;
+ }
+ 
+@@ -127,20 +176,25 @@
+                        nsCSSTokenSerializationType& aFirstToken,
+                        nsCSSTokenSerializationType& aLastToken) const
+ {
++  if (!mInner) {
++    return false;
++  }
+   size_t id;
+-  if (!mVariableIDs.Get(aName, &id)) {
++  if (!mInner->mVariableIDs.Get(aName, &id)) {
+     return false;
+   }
+-  aValue = mVariables[id].mValue;
+-  aFirstToken = mVariables[id].mFirstToken;
+-  aLastToken = mVariables[id].mLastToken;
++  const Variable& var = mInner->mVariables[id];
++  aValue = var.mValue;
++  aFirstToken = var.mFirstToken;
++  aLastToken = var.mLastToken;
+   return true;
+ }
+ 
+ void
+ CSSVariableValues::GetVariableAt(size_t aIndex, nsAString& aName) const
+ {
+-  aName = mVariables[aIndex].mVariableName;
++  MOZ_ASSERT(mInner);
++  aName = mInner->mVariables[aIndex].mVariableName;
+ }
+ 
+ void
+@@ -149,70 +203,89 @@
+                        nsCSSTokenSerializationType aFirstToken,
+                        nsCSSTokenSerializationType aLastToken)
+ {
+-  // OFC-Net W17.2: True single-lookup PutEntry() (avoids GetOrInsert's
+-  // double GetEntry+PutEntry s_HashKey lookup).
+-  size_t prevCount = mVariableIDs.Count();
+-  size_t& id = mVariableIDs.GetOrInsert(aName);
+-  if (mVariableIDs.Count() != prevCount) {
+-    id = mVariables.Length();
+-    mVariables.AppendElement(Variable(aName, aValue, aFirstToken, aLastToken));
+-    mHash ^= VarFingerprint(aName, aValue, aFirstToken, aLastToken);
++  // OFC-Net W19: Avoid detaching a shared CoW payload on no-op writes.
++  if (mInner && mInner->IsShared()) {
++    size_t existingId;
++    if (mInner->mVariableIDs.Get(aName, &existingId)) {
++      const Variable& existing = mInner->mVariables[existingId];
++      if (existing.mFirstToken == aFirstToken &&
++          existing.mLastToken == aLastToken &&
++          existing.mValue.Length() == aValue.Length() &&
++          existing.mValue.Equals(aValue)) {
++        return;
++      }
++    }
++  }
++
++  EnsureUnique();
++
++  nsDataHashtable<nsStringHashKey, size_t>& varIDs = mInner->mVariableIDs;
++  nsTArray<Variable>& vars = mInner->mVariables;
++  size_t prevCount = varIDs.Count();
++  size_t& id = varIDs.GetOrInsert(aName);
++  if (varIDs.Count() != prevCount) {
++    id = vars.Length();
++    vars.AppendElement(Variable(aName, aValue, aFirstToken, aLastToken));
++    mInner->mHash ^= VarFingerprint(aName, aValue, aFirstToken, aLastToken);
+   } else {
+-    Variable& var = mVariables[id];
+-    mHash ^= VarFingerprint(var.mVariableName, var.mValue,
+-                            var.mFirstToken, var.mLastToken);
++    Variable& var = vars[id];
++    mInner->mHash ^= VarFingerprint(var.mVariableName, var.mValue,
++                                    var.mFirstToken, var.mLastToken);
+     var.mValue = aValue;
+     var.mFirstToken = aFirstToken;
+     var.mLastToken = aLastToken;
+-    mHash ^= VarFingerprint(var.mVariableName, var.mValue,
+-                            var.mFirstToken, var.mLastToken);
++    mInner->mHash ^= VarFingerprint(var.mVariableName, var.mValue,
++                                    var.mFirstToken, var.mLastToken);
+   }
+ }
+ 
+ void
+ CSSVariableValues::Remove(const nsAString& aName)
+ {
++  if (!mInner) {
++    return;
++  }
+   size_t id;
+-  if (!mVariableIDs.Get(aName, &id)) {
++  if (!mInner->mVariableIDs.Get(aName, &id)) {
++    return;
++  }
++
++  EnsureUnique();
++
++  nsTArray<Variable>& vars = mInner->mVariables;
++  vars.RemoveElementAt(id);
++  if (vars.IsEmpty()) {
++    mInner = nullptr;
+     return;
+   }
+ 
+-  mVariables.RemoveElementAt(id);
+-  mVariableIDs.Clear();
+-  mHash = 0;
+-  for (size_t i = 0, n = mVariables.Length(); i < n; i++) {
+-    const Variable& var = mVariables[i];
+-    mVariableIDs.Put(var.mVariableName, i);
+-    mHash ^= VarFingerprint(var.mVariableName, var.mValue,
+-                            var.mFirstToken, var.mLastToken);
++  nsDataHashtable<nsStringHashKey, size_t>& varIDs = mInner->mVariableIDs;
++  varIDs.Clear();
++  uint32_t newHash = 0;
++  for (size_t i = 0, n = vars.Length(); i < n; i++) {
++    const Variable& var = vars[i];
++    varIDs.Put(var.mVariableName, i);
++    newHash ^= VarFingerprint(var.mVariableName, var.mValue,
++                              var.mFirstToken, var.mLastToken);
+   }
++  mInner->mHash = newHash;
+ }
+ 
+ void
+ CSSVariableValues::CopyVariablesFrom(const CSSVariableValues& aOther)
+ {
+-  size_t n = aOther.mVariables.Length();
+-  if (n == 0) {
++  if (!aOther.mInner || aOther.mInner->mVariables.IsEmpty()) {
+     return;
+   }
+-  // OFC-Net Wave 13: Fast path for copy ctor / operator= (mVariables empty).
+-  // Shares refcounted nsString buffers (0 mallocs, 0 UTF-16 memcpys) and avoids
+-  // calling Put() / GetOrInsert() N times on inherited YouTube --yt-* sets.
+-  if (mVariables.IsEmpty()) {
+-    mVariables = aOther.mVariables;
+-    mHash = aOther.mHash;
+-    if (mVariableIDs.Count() == 0 && n > 16) {
+-      nsDataHashtable<nsStringHashKey, size_t> sized(static_cast<uint32_t>(n));
+-      mVariableIDs.SwapElements(sized);
+-    }
+-    for (size_t i = 0; i < n; i++) {
+-      mVariableIDs.Put(mVariables[i].mVariableName, i);
+-    }
++  if (!mInner || mInner->mVariables.IsEmpty()) {
++    mInner = aOther.mInner;
+     return;
+   }
+-  Reserve(mVariables.Length() + n);
++  const nsTArray<Variable>& otherVars = aOther.mInner->mVariables;
++  size_t n = otherVars.Length();
++  EnsureUnique(mInner->mVariables.Length() + n);
+   for (size_t i = 0; i < n; i++) {
+-    const Variable& var = aOther.mVariables[i];
++    const Variable& var = otherVars[i];
+     Put(var.mVariableName, var.mValue, var.mFirstToken, var.mLastToken);
+   }
+ }
+@@ -220,11 +293,15 @@
+ void
+ CSSVariableValues::AddVariablesToResolver(CSSVariableResolver* aResolver) const
+ {
+-  for (size_t i = 0, n = mVariables.Length(); i < n; i++) {
+-    aResolver->Put(mVariables[i].mVariableName,
+-                   mVariables[i].mValue,
+-                   mVariables[i].mFirstToken,
+-                   mVariables[i].mLastToken,
++  if (!mInner) {
++    return;
++  }
++  const nsTArray<Variable>& vars = mInner->mVariables;
++  for (size_t i = 0, n = vars.Length(); i < n; i++) {
++    aResolver->Put(vars[i].mVariableName,
++                   vars[i].mValue,
++                   vars[i].mFirstToken,
++                   vars[i].mLastToken,
+                    true);
+   }
+ }
+--- a/platform/layout/style/CSSVariableResolver.h
++++ b/platform/layout/style/CSSVariableResolver.h
+@@ -32,7 +32,8 @@
+    * computed variables into aOutput.
+    */
+   explicit CSSVariableResolver(CSSVariableValues* aOutput)
+-    : mOutput(aOutput)
++    : mInherited(nullptr)
++    , mOutput(aOutput)
+ #ifdef DEBUG
+     , mResolved(false)
+ #endif
+@@ -133,6 +134,9 @@
+   // CSS parser to use for parsing property values with variable references.
+   nsCSSParser mParser;
+ 
++  // Optional read-only inherited set already shared into mOutput via CoW.
++  const CSSVariableValues* mInherited;
++
+   // The object to output the resolved variables into.
+   CSSVariableValues* mOutput;
+ 
+--- a/platform/layout/style/CSSVariableResolver.cpp
++++ b/platform/layout/style/CSSVariableResolver.cpp
+@@ -52,6 +52,9 @@
+         mSeenGen[id] = mCurrentGen;
+         mFoundIDs.AppendElement(id);
+       }
++    } else if (mResolver.mInherited &&
++               mResolver.mInherited->Has(aVariableName)) {
++      // Already resolved in aInherited (and shared into mOutput via CoW).
+     } else {
+       mReferencesNonExistentVariable = true;
+     }
+@@ -193,7 +196,7 @@
+   // skip the resolver hash table, mSeenGen allocation, Tarjan cycle pass,
+   // and redundant per-variable Put() calls entirely.
+   if (aSpecified->Count() == 0) {
+-    if (mOutput != aInherited) {
++    if (mOutput != aInherited && !mOutput->SharesStorageWith(*aInherited)) {
+       *mOutput = *aInherited;
+     }
+ #ifdef DEBUG
+@@ -202,49 +205,39 @@
+     return;
+   }
+ 
+-  // OFC-Net W17.2: Pre-size to inherited + specified count, and preload
+-  // mOutput from *aInherited so untouched inherited variables never hit
+-  // ResolveVariable / mOutput->Put / VarFingerprint / s_HashKey again.
+-  size_t inheritedCount = aInherited->Count();
++  // OFC-Net W19: Share *aInherited into *mOutput in O(1) via CoW and only
++  // feed aSpecified into the resolver table (O(k_specified), NOT O(N_inherited)).
+   size_t specifiedCount = aSpecified->Count();
+-  size_t totalHint = inheritedCount + specifiedCount;
+-  bool outputPreloaded = false;
+-  if (totalHint > 0) {
+-    mVariables.SetCapacity(totalHint);
+-    if (mVariableIDs.Count() == 0 && totalHint > 16) {
++  if (mOutput != aInherited) {
++    if (!mOutput->SharesStorageWith(*aInherited)) {
++      *mOutput = *aInherited;
++    }
++    mInherited = aInherited;
++  } else {
++    mInherited = nullptr;
++  }
++
++  if (specifiedCount > 0) {
++    mVariables.SetCapacity(specifiedCount);
++    if (mVariableIDs.Count() == 0 && specifiedCount > 16) {
+       nsDataHashtable<nsStringHashKey, size_t> sized(
+-        static_cast<uint32_t>(totalHint));
++        static_cast<uint32_t>(specifiedCount));
+       mVariableIDs.SwapElements(sized);
+     }
+-    if (mOutput != aInherited && inheritedCount > 0 && mOutput->Count() == 0) {
+-      *mOutput = *aInherited;
+-      mOutput->Reserve(totalHint);
+-      outputPreloaded = true;
+-    } else {
+-      mOutput->Reserve(totalHint);
+-    }
+   }
+ 
+-  aInherited->AddVariablesToResolver(this);
++  if (mOutput == aInherited && aInherited->Count() > 0) {
++    aInherited->AddVariablesToResolver(this);
++  }
+   aSpecified->AddVariablesToResolver(this);
+ 
+   size_t n = mVariables.Length();
+-  bool anySpecified = false;
+-  if (outputPreloaded) {
+-    for (size_t id = 0; id < n; id++) {
+-      if (mVariables[id].mWasInherited) {
+-        mVariables[id].mResolved = true;
+-      } else {
+-        anySpecified = true;
+-      }
+-    }
+-    // If aSpecified only held inherit/unset/revert/revert-layer, we are done.
+-    if (!anySpecified) {
++  if (n == 0) {
++    // aSpecified only held inherit/unset/revert/revert-layer.
+ #ifdef DEBUG
+-      mResolved = true;
++    mResolved = true;
+ #endif
+-      return;
+-    }
++    return;
+   }
+ 
+   // First we look at each variable's value and record which other variables

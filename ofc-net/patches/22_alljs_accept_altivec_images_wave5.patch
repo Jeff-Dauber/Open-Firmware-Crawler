@@ -1,0 +1,15 @@
+--- a/modules/libpref/init/all.js
++++ b/modules/libpref/init/all.js
+@@ -1474,8 +1474,10 @@ pref("network.http.request.max-attempts", 10);
+ pref("network.http.accept.default", "*/*");
+ // Top-level navigation should include all non-ubiquitous mime types in front of */*
+ // including image and video/audio types that are handled top-level.
+-pref("network.http.accept.navigation", "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/webp,image/apng,video/x-matroska,video/webm,*/*;q=0.8");
+-pref("network.http.accept.image", "image/jxl,image/webp,image/apng,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
++// OFC-Net PPC970MP (Wave 5): drop image/jxl and prefer AltiVec-accelerated
++// apng/png/jpeg ahead of scalar-only webp; keep webp at q=0.7 for fallback.
++pref("network.http.accept.navigation", "text/html,application/xhtml+xml,application/xml;q=0.9,image/apng,image/png,image/jpeg,image/webp;q=0.7,video/x-matroska,video/webm,*/*;q=0.8");
++pref("network.http.accept.image", "image/apng,image/png,image/jpeg,image/svg+xml,image/webp;q=0.7,image/*;q=0.5,*/*;q=0.4");
+ pref("network.http.accept.style", "text/css,*/*;q=0.1");
+ 
+ // Prefs allowing granular control of referers

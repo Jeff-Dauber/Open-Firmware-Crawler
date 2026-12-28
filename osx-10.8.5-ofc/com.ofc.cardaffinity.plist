@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.ofc.cardaffinity</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/arch</string>
+		<string>-ppc</string>
+		<string>/System/Library/Frameworks/Python.framework/Versions/2.6/Resources/Python.app/Contents/MacOS/Python</string>
+		<string>/usr/local/ofc/ofc_card_affinity_balancer.py</string>
+		<string>--daemon</string>
+		<string>--min-delta-c</string>
+		<string>15.0</string>
+	</array>
+	<key>Disabled</key>
+	<false/>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ExitTimeOut</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/var/log/ofc_card_affinity.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/ofc_card_affinity.log</string>
+</dict>
+</plist>

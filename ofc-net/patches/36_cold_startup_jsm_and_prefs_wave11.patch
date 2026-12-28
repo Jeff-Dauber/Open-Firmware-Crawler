@@ -1,0 +1,127 @@
+--- a/basilisk/base/content/nsContextMenu.js
++++ b/basilisk/base/content/nsContextMenu.js
+@@ -4,15 +4,21 @@
+ # License, v. 2.0. If a copy of the MPL was not distributed with this
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+-Components.utils.import("resource://gre/modules/PrivateBrowsingUtils.jsm");
+-Components.utils.import("resource://gre/modules/InlineSpellChecker.jsm");
+-Components.utils.import("resource://gre/modules/LoginManagerContextMenu.jsm");
+-Components.utils.import("resource:///modules/ContextualIdentityService.jsm");
+-Components.utils.import("resource://gre/modules/BrowserUtils.jsm");
+ Components.utils.import("resource://gre/modules/XPCOMUtils.jsm");
+ Components.utils.import("resource://gre/modules/Services.jsm");
+ 
+-
++// OFC-Net Wave 11: lazy-load context-menu JSMs on first right-click instead of
++// synchronously at every chrome window startup (matches LoginHelper below).
++XPCOMUtils.defineLazyModuleGetter(this, "PrivateBrowsingUtils",
++  "resource://gre/modules/PrivateBrowsingUtils.jsm");
++XPCOMUtils.defineLazyModuleGetter(this, "InlineSpellChecker",
++  "resource://gre/modules/InlineSpellChecker.jsm");
++XPCOMUtils.defineLazyModuleGetter(this, "LoginManagerContextMenu",
++  "resource://gre/modules/LoginManagerContextMenu.jsm");
++XPCOMUtils.defineLazyModuleGetter(this, "ContextualIdentityService",
++  "resource:///modules/ContextualIdentityService.jsm");
++XPCOMUtils.defineLazyModuleGetter(this, "BrowserUtils",
++  "resource://gre/modules/BrowserUtils.jsm");
+ XPCOMUtils.defineLazyModuleGetter(this, "LoginHelper",
+   "resource://gre/modules/LoginHelper.jsm");
+ 
+--- a/basilisk/base/content/browser.js
++++ b/basilisk/base/content/browser.js
+@@ -8,7 +8,13 @@
+ var Cc = Components.classes;
+ 
+ Cu.import("resource://gre/modules/XPCOMUtils.jsm");
+-Cu.import("resource://gre/modules/NotificationDB.jsm");
++// OFC-Net Wave 11: NotificationDB.jsm has EXPORTED_SYMBOLS = [] and eagerly
++// pulls osfile.jsm + Promise.jsm for side-effect ppmm registration. Defer until
++// window load so cold startup reaches the responsive URL bar faster.
++window.addEventListener("load", function _ofcLoadNotificationDB() {
++  window.removeEventListener("load", _ofcLoadNotificationDB, false);
++  Cu.import("resource://gre/modules/NotificationDB.jsm");
++}, false);
+ 
+ // lazy module getters
+ [
+--- a/basilisk/app/profile/basilisk.js
++++ b/basilisk/app/profile/basilisk.js
+@@ -93,7 +93,7 @@
+ 
+ // At startup, should we check to see if the installation
+ // date is older than some threshold
+-pref("app.update.checkInstallTime", true);
++pref("app.update.checkInstallTime", false);
+ 
+ // The number of days a binary is permitted to be old without checking is defined in
+ // basilisk-branding.js (app.update.checkInstallTime.days)
+@@ -127,12 +127,12 @@
+ pref("app.update.backgroundMaxErrors", 10);
+ 
+ // Whether or not app updates are enabled
+-pref("app.update.enabled", true);
++pref("app.update.enabled", false);
+ 
+ // If set to true, the Update Service will automatically download updates when
+ // app updates are enabled per the app.update.enabled preference and if the user
+ // can apply updates.
+-pref("app.update.auto", true);
++pref("app.update.auto", false);
+ 
+ // If set to true, the Update Service will present no UI for any event.
+ pref("app.update.silent", false);
+@@ -147,7 +147,7 @@
+ 
+ // If set to true, the Update Service will apply updates in the background
+ // when it finishes downloading them.
+-pref("app.update.staging.enabled", true);
++pref("app.update.staging.enabled", false);
+ 
+ // Update service URL:
+ pref("app.update.url", "https://aus5.mozilla.org/update/6/%PRODUCT%/%VERSION%/%BUILD_ID%/%BUILD_TARGET%/%LOCALE%/%CHANNEL%/%OS_VERSION%/%SYSTEM_CAPABILITIES%/%DISTRIBUTION%/%DISTRIBUTION_VERSION%/update.xml");
+@@ -169,7 +169,7 @@
+ //  extensions.{GUID}.update.url
+ //  .. etc ..
+ //
+-pref("extensions.update.enabled", true);
++pref("extensions.update.enabled", false);
+ pref("extensions.update.url", "https://@AM_DOMAIN@/?component=aus&@AM_AUS_ARGS@");
+ pref("extensions.update.interval", 86400);  // Check for updates to Extensions and
+                                             // Themes every day
+@@ -181,7 +181,7 @@
+ pref("extensions.{972ce4c6-7e08-4474-a285-3208198ce6fd}.name", "chrome://browser/locale/browser.properties");
+ pref("extensions.{972ce4c6-7e08-4474-a285-3208198ce6fd}.description", "chrome://browser/locale/browser.properties");
+ 
+-pref("lightweightThemes.update.enabled", true);
++pref("lightweightThemes.update.enabled", false);
+ pref("lightweightThemes.getMoreURL", "http://@AM_DOMAIN@/personas/");
+ pref("lightweightThemes.recommendedThemes", "[{\"id\":\"recommended-1\",\"homepageURL\":\"https://addons.mozilla.org/firefox/addon/a-web-browser-renaissance/\",\"headerURL\":\"resource:///chrome/browser/content/browser/defaultthemes/1.header.jpg\",\"footerURL\":\"resource:///chrome/browser/content/browser/defaultthemes/1.footer.jpg\",\"textcolor\":\"#000000\",\"accentcolor\":\"#f2d9b1\",\"iconURL\":\"resource:///chrome/browser/content/browser/defaultthemes/1.icon.jpg\",\"previewURL\":\"resource:///chrome/browser/content/browser/defaultthemes/1.preview.jpg\",\"author\":\"Sean.Martell\",\"version\":\"0\"},{\"id\":\"recommended-2\",\"homepageURL\":\"https://addons.mozilla.org/firefox/addon/space-fantasy/\",\"headerURL\":\"resource:///chrome/browser/content/browser/defaultthemes/2.header.jpg\",\"footerURL\":\"resource:///chrome/browser/content/browser/defaultthemes/2.footer.jpg\",\"textcolor\":\"#ffffff\",\"accentcolor\":\"#d9d9d9\",\"iconURL\":\"resource:///chrome/browser/content/browser/defaultthemes/2.icon.jpg\",\"previewURL\":\"resource:///chrome/browser/content/browser/defaultthemes/2.preview.jpg\",\"author\":\"fx5800p\",\"version\":\"1.0\"},{\"id\":\"recommended-3\",\"homepageURL\":\"https://addons.mozilla.org/firefox/addon/linen-light/\",\"headerURL\":\"resource:///chrome/browser/content/browser/defaultthemes/3.header.png\",\"footerURL\":\"resource:///chrome/browser/content/browser/defaultthemes/3.footer.png\",\"accentcolor\":\"#ada8a8\",\"iconURL\":\"resource:///chrome/browser/content/browser/defaultthemes/3.icon.png\",\"previewURL\":\"resource:///chrome/browser/content/browser/defaultthemes/3.preview.png\",\"author\":\"DVemer\",\"version\":\"1.0\"},{\"id\":\"recommended-4\",\"homepageURL\":\"https://addons.mozilla.org/firefox/addon/pastel-gradient/\",\"headerURL\":\"resource:///chrome/browser/content/browser/defaultthemes/4.header.png\",\"footerURL\":\"resource:///chrome/browser/content/browser/defaultthemes/4.footer.png\",\"textcolor\":\"#000000\",\"accentcolor\":\"#000000\",\"iconURL\":\"resource:///chrome/browser/content/browser/defaultthemes/4.icon.png\",\"previewURL\":\"resource:///chrome/browser/content/browser/defaultthemes/4.preview.png\",\"author\":\"darrinhenein\",\"version\":\"1.0\"},{\"id\":\"recommended-5\",\"homepageURL\":\"https://addons.mozilla.org/firefox/addon/carbon-light/\",\"headerURL\":\"resource:///chrome/browser/content/browser/defaultthemes/5.header.png\",\"footerURL\":\"resource:///chrome/browser/content/browser/defaultthemes/5.footer.png\",\"textcolor\":\"#3b3b3b\",\"accentcolor\":\"#2e2e2e\",\"iconURL\":\"resource:///chrome/browser/content/browser/defaultthemes/5.icon.jpg\",\"previewURL\":\"resource:///chrome/browser/content/browser/defaultthemes/5.preview.jpg\",\"author\":\"Jaxivo\",\"version\":\"1.0\"}]");
+ 
+@@ -1102,7 +1102,7 @@
+ pref("prompts.tab_modal.enabled", true);
+ 
+ // Activates preloading of the new tab url.
+-pref("browser.newtab.preload", true);
++pref("browser.newtab.preload", false);
+ 
+ // Remembers if the about:newtab intro has been shown
+ // NOTE: This preference is unused but was not removed in case
+@@ -1113,7 +1113,7 @@
+ pref("browser.newtabpage.enabled", true);
+ 
+ // Disables capturing of page thumbnails
+-pref("browser.pagethumbnails.capturing_disabled", false);
++pref("browser.pagethumbnails.capturing_disabled", true);
+ 
+ // enables showing basic placeholders for missing thumbnails
+ pref("browser.newtabpage.thumbnailPlaceholder", false);
+@@ -1245,7 +1245,7 @@
+ pref("browser.cache.frecency_experiment", -1);
+ 
+ // Enable GMP support in the addon manager.
+-pref("media.gmp-provider.enabled", true);
++pref("media.gmp-provider.enabled", false);
+ #endif /* MOZ_GMP */
+ 
+ #ifndef RELEASE_OR_BETA

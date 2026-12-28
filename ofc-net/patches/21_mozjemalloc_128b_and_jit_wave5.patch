@@ -1,0 +1,104 @@
+diff --git a/memory/mozjemalloc/jemalloc.c b/memory/mozjemalloc/jemalloc.c
+index 0000000..0000000 100644
+--- a/memory/mozjemalloc/jemalloc.c
++++ b/memory/mozjemalloc/jemalloc.c
+@@ -417,7 +417,13 @@
+  * so over-estimates are okay (up to a point), but under-estimates will
+  * negatively affect performance.
+  */
++#if defined(__ppc__) || defined(__POWERPC__)
++/* PPC970/970FX/970MP use 128-byte L1/L2 cache lines; 64 B causes cross-core
++ * OSSpinLock and MALLOC_RTREE_NODESIZE false sharing on PowerMac11,2. */
++#define	CACHELINE_2POW		7
++#else
+ #define	CACHELINE_2POW		6
++#endif
+ #define	CACHELINE		((size_t)(1U << CACHELINE_2POW))
+ 
+ /*
+diff --git a/js/src/jit/osxppc/MacroAssembler-ppc.cpp b/js/src/jit/osxppc/MacroAssembler-ppc.cpp
+index 0000000..0000000 100644
+--- a/js/src/jit/osxppc/MacroAssembler-ppc.cpp
++++ b/js/src/jit/osxppc/MacroAssembler-ppc.cpp
+@@ -172,6 +172,31 @@
+ 	Register temp = (src == tempRegister) ? addressTempRegister
+ 		: tempRegister;
+ 
++#ifdef _PPC970_
++	// Darwin PPC32 ABI guarantees a 224-byte red zone below r1. Use -8(r1)
++	// and -4(r1) directly to eliminate the cracked `stwu rT,-8(r1)` and
++	// matching `addi r1,r1,8` teardown while keeping stw->lfd pairs in
++	// separate G5 dispatch groups.
++	x_lis(temp, 0x4330);
++	stw(temp, stackPointerRegister, -8);
++	x_lis(temp, 0x0000); // not 8000
++	stw(src, stackPointerRegister, -4);
++	// red zone now has 0x4330 0000 <src>
++	x_nop();
++	x_nop();
++	x_nop();
++	lfd(dest, stackPointerRegister, -8);
++	x_nop();
++	x_nop();
++	x_nop();
++	stw(temp, stackPointerRegister, -4);
++	// red zone now has 0x4330 0000 0000 0000
++	x_nop();
++	x_nop();
++	x_nop();
++	lfd(fpTemp, stackPointerRegister, -8);
++	fsub(dest, dest, fpTemp);
++#else
+ 	// Build temporary frame with zero constant.
+ 	x_lis(temp, 0x4330);
+ 	stwu(temp, stackPointerRegister, -8); // cracked on G5
+@@ -181,31 +206,14 @@
+ 	stw(src, stackPointerRegister, 4);
+ 	// Don't flip integer value's sign; use as integer component directly.
+ 	// stack now has 0x4330 0000 <src>
+-#ifdef _PPC970_
+-	// G5 and POWER4+ do better if the lfd and the stws aren't in the
+-	// same dispatch group.
+-	x_nop();
+-	x_nop();
+-	x_nop();
+-#endif
+ 
+ 	// (3rd G5 dispatch group)
+ 	// Load intermediate float.
+ 	lfd(dest, stackPointerRegister, 0);
+-#ifdef _PPC970_
+-	x_nop();
+-	x_nop();
+-	x_nop();
+-#endif
+ 
+ 	// (4th G5 dispatch group)
+ 	stw(temp, stackPointerRegister, 4);
+ 	// stack now has 0x4330 0000 0000 0000
+-#ifdef _PPC970_
+-	x_nop();
+-	x_nop();
+-	x_nop();
+-#endif
+ 
+ 	// (Final G5 dispatch group)
+ 	// Load zero float and normalize with a subtraction operation.
+@@ -213,6 +221,7 @@
+ 	fsub(dest, dest, fpTemp);
+ 	// Destroy temporary frame.
+ 	addi(stackPointerRegister, stackPointerRegister, 8);
++#endif
+ 
+ 	ispew("   convertUInt32ToDouble(reg, fpr) ]]");
+ }
+@@ -291,7 +300,8 @@
+ MacroAssemblerPPC::convertUInt64ToDouble(Register64 src, FloatRegister dest, Register temp)
+ {
+     (void)temp;
+-// XXX: G5-64 has fcfid. Push the register pair, load into an FPR, fcfid to dest.
++// Note (PPC970 / PowerISA 2.01): fcfid performs SIGNED int64->double; do not
++// wire it directly for unsigned uint64->double without bit-63 fixup.
+     convertUInt32ToDouble(src.high, dest);
+     ma_lid(ScratchDoubleReg, TO_DOUBLE_HIGH_SCALE);
+     mulDouble(ScratchDoubleReg, dest);

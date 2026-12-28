@@ -1,0 +1,29 @@
+--- a/gcc/config/rs6000/rs6000-logue.cc
++++ b/gcc/config/rs6000/rs6000-logue.cc
+@@ -1,6 +1,18 @@
++/*
++ * OFC WP-3C — GCC 12.4.0 Darwin PowerPC32 Inline GPR Save/Restore Strategy
++ *
++ * Rationale:
++ *   Live sampling of GCC 12.4.0-built OFC-Net.app on PowerMac11,2 (PPC970MP)
++ *   measured out-of-line `saveGPR` + `restGPRx` stubs at ~10-11% of th[0] CPU
++ *   (511 samples in Window 2 load/JS/TLS; 748 samples in Window 3 CSS storm).
++ *
++ * Target Function: rs6000_savres_strategy (in gcc/config/rs6000/rs6000-logue.cc)
++ * ABI Safety (Darwin PPC32):
++ *   - Preserves 224-byte red zone, 24-byte linkage area, LR/CR save offsets.
++ *   - Emits standard inline `stw`/`lwz` sequences (zero `popcntb`, no ABI change).
++ *   - Leaves `-Os` / `-m64` / non-Darwin ABIs completely untouched.
++ *
++ * Insert at the end of `rs6000_savres_strategy`, immediately before `return`:
++ */
++  if (DEFAULT_ABI == ABI_DARWIN
++      && !TARGET_64BIT
++      && optimize >= 2
++      && !optimize_size)
++    {
++      strategy |= SAVE_INLINE_GPRS | REST_INLINE_GPRS;
++      strategy &= ~(SAVE_MULTIPLE | REST_MULTIPLE);
++    }
++
++  /* Return `strategy` as before. */

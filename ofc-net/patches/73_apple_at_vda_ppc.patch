@@ -1,0 +1,275 @@
+diff -ruN a/platform/dom/media/platforms/apple/AppleATDecoder.cpp b/platform/dom/media/platforms/apple/AppleATDecoder.cpp
+--- a/platform/dom/media/platforms/apple/AppleATDecoder.cpp	2026-12-23 15:19:41.487869247 -0800
++++ b/platform/dom/media/platforms/apple/AppleATDecoder.cpp	2026-12-23 15:19:41.563869244 -0800
+@@ -11,6 +11,7 @@
+ #include "mozilla/Logging.h"
+ #include "mozilla/SyncRunnable.h"
+ #include "mozilla/UniquePtr.h"
++#include <stdlib.h>
+ 
+ #define LOG(...) MOZ_LOG(sPDMLog, mozilla::LogLevel::Debug, (__VA_ARGS__))
+ #define FourCC2Str(n) ""
+@@ -59,6 +60,13 @@
+ RefPtr<MediaDataDecoder::InitPromise>
+ AppleATDecoder::Init()
+ {
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++  // OS X 10.8.5-OFC1 AudioToolbox fails to locate AudioCodecs.component via
++  // AudioComponentPluginMgr because its PPC slice lacks ACMP4AAC*Factory
++  // exports. AudioComponentPluginMgr::AudioComponentPluginMgr() checks
++  // getenv("CANoAudioComponentPlugIns") != NULL to force ComponentManager.
++  setenv("CANoAudioComponentPlugIns", "1", 0);
++#endif
+   if (!mFormatID) {
+     NS_ERROR("Non recognised format");
+     return InitPromise::CreateAndReject(NS_ERROR_DOM_MEDIA_FATAL_ERR, __func__);
+@@ -355,6 +363,19 @@
+ {
+   MOZ_ASSERT(mTaskQueue->IsCurrentThreadIn());
+ 
++  const uint8_t* cookieData = aExtraData.Elements();
++  uint32_t cookieSize = aExtraData.Length();
++  // mp4_demuxer stores the raw MP4 'esds' FullBox payload (4-byte version/flags
++  // prefix before ES_Descriptor tag 0x03). AudioToolbox PPC expects the stripped
++  // ES_Descriptor (matching kAudioFilePropertyMagicCookieData); passing the
++  // 4-byte prefix causes FormatList to return '!dat' (0x21646174).
++  if (mFormatID == kAudioFormatMPEG4AAC && cookieSize > 4 &&
++      cookieData[0] == 0 && cookieData[1] == 0 &&
++      cookieData[2] == 0 && cookieData[3] == 0 && cookieData[4] == 0x03) {
++    cookieData += 4;
++    cookieSize -= 4;
++  }
++
+   // Request the properties from CoreAudio using the codec magic cookie
+   AudioFormatInfo formatInfo;
+   PodZero(&formatInfo.mASBD);
+@@ -362,8 +383,8 @@
+   if (mFormatID == kAudioFormatMPEG4AAC) {
+     formatInfo.mASBD.mFormatFlags = mConfig.mExtendedProfile;
+   }
+-  formatInfo.mMagicCookieSize = aExtraData.Length();
+-  formatInfo.mMagicCookie = aExtraData.Elements();
++  formatInfo.mMagicCookieSize = cookieSize;
++  formatInfo.mMagicCookie = cookieData;
+ 
+   UInt32 formatListSize;
+   // Attempt to retrieve the default format using
+@@ -598,10 +619,20 @@
+ #if defined(MOZ_SAMPLE_TYPE_FLOAT32)
+   mOutputFormat.mBitsPerChannel = 32;
+   mOutputFormat.mFormatFlags =
+     kLinearPCMFormatFlagIsFloat |
++#if defined(__BIG_ENDIAN__) || defined(__ppc__) || defined(__POWERPC__)
++    kLinearPCMFormatFlagIsBigEndian;
++#else
+     0;
++#endif
+ #elif defined(MOZ_SAMPLE_TYPE_S16)
+   mOutputFormat.mBitsPerChannel = 16;
+-  mOutputFormat.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | 0;
++  mOutputFormat.mFormatFlags =
++    kLinearPCMFormatFlagIsSignedInteger |
++#if defined(__BIG_ENDIAN__) || defined(__ppc__) || defined(__POWERPC__)
++    kLinearPCMFormatFlagIsBigEndian;
++#else
++    0;
++#endif
+ #else
+ # error Unknown audio sample type
+ #endif
+@@ -624,6 +655,31 @@
+       RESULT_DETAIL("Error constructing AudioConverter:%lld", int64_t(status)));
+   }
+ 
++  if (mFormatID == kAudioFormatMPEG4AAC) {
++    const nsTArray<uint8_t>& cookie =
++      mMagicCookie.Length() ? mMagicCookie : *mConfig.mExtraData;
++    const uint8_t* cookieData = cookie.Elements();
++    uint32_t cookieSize = cookie.Length();
++    // Strip MP4 'esds' FullBox version/flags prefix if present; PPC AudioToolbox
++    // returns memFullErr (-108) for the unstripped 57-byte box payload.
++    if (cookieSize > 4 && cookieData[0] == 0 && cookieData[1] == 0 &&
++        cookieData[2] == 0 && cookieData[3] == 0 && cookieData[4] == 0x03) {
++      cookieData += 4;
++      cookieSize -= 4;
++    }
++    if (cookieSize > 0) {
++      OSStatus cookieStatus =
++        AudioConverterSetProperty(mConverter,
++                                  kAudioConverterDecompressionMagicCookie,
++                                  cookieSize,
++                                  cookieData);
++      if (cookieStatus) {
++        LOG("Warning: Error %d setting AAC decompression magic cookie (len=%u)",
++            cookieStatus, cookieSize);
++      }
++    }
++  }
++
+   if (NS_FAILED(SetupChannelLayout())) {
+     NS_WARNING("Couldn't retrieve channel layout, will use default layout");
+   }
+diff -ruN a/platform/dom/media/platforms/apple/AppleDecoderModule.cpp b/platform/dom/media/platforms/apple/AppleDecoderModule.cpp
+--- a/platform/dom/media/platforms/apple/AppleDecoderModule.cpp	2026-12-23 15:19:41.491869246 -0800
++++ b/platform/dom/media/platforms/apple/AppleDecoderModule.cpp	2026-12-23 15:19:41.563869244 -0800
+@@ -15,6 +15,7 @@
+ #include "mozilla/Logging.h"
+ #include "mozilla/gfx/gfxVars.h"
+ #include "nsCocoaFeatures.h"
++#include <stdlib.h>
+ 
+ namespace mozilla {
+ 
+@@ -40,16 +41,33 @@
+     return;
+   }
+ 
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++  // Force legacy ComponentManager path in 10.8.5-OFC1 AudioToolbox before
++  // AudioComponentPluginMgr::AudioComponentPluginMgr() checks getenv() != NULL.
++  setenv("CANoAudioComponentPlugIns", "1", 0);
++#endif
++
+   // Ensure IOSurface framework is loaded.
+   MacIOSurfaceLib::LoadLibrary();
+   const bool loaded = MacIOSurfaceLib::isInit();
+ 
+-  // dlopen VideoDecodeAcceleration.framework if it's available on <10.9
++  // dlopen VideoDecodeAcceleration.framework if it's available on <10.9.
++  // On PPC built against MacOSX10.5.sdk, MacIOSurfaceLib::isInit() returns
++  // false; AppleVDADecoder falls back to NV12 software CVPixelBuffers unless
++  // IOSurface is enabled.
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++  if (!nsCocoaFeatures::OnMavericksOrLater()) {
++    sIsVDAAvailable = AppleVDALinker::Link();
++  } else {
++    sIsVDAAvailable = false;
++  }
++#else
+   if (loaded && !nsCocoaFeatures::OnMavericksOrLater()) {
+     sIsVDAAvailable = AppleVDALinker::Link();
+   } else {
+     sIsVDAAvailable = false;
+   }
++#endif
+ 
+   // dlopen CoreMedia.framework if it's available.
+   sIsCoreMediaAvailable = AppleCMLinker::Link();
+@@ -59,8 +77,13 @@
+   bool haveVideoToolbox = loaded && AppleVTLinker::Link();
+   sIsVTAvailable = sIsCoreMediaAvailable && haveVideoToolbox;
+ 
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++  sCanUseHardwareVideoDecoder = sIsVDAAvailable &&
++    gfx::gfxVars::CanUseHardwareVideoDecoding();
++#else
+   sCanUseHardwareVideoDecoder = loaded &&
+     gfx::gfxVars::CanUseHardwareVideoDecoding();
++#endif
+ 
+   sInitialized = true;
+ }
+@@ -71,10 +94,15 @@
+   if (!sInitialized) {
+     return NS_ERROR_FAILURE;
+   }
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++  // On PPC 10.8.5-OFC1, AudioToolbox works independently of VDA/CoreMedia.
++  return NS_OK;
++#else
+   if (nsCocoaFeatures::OnMavericksOrLater() ? !sIsVTAvailable
+                                             : !sIsVDAAvailable) {
+     return NS_ERROR_FAILURE;
+   }
++#endif
+   return NS_OK;
+ }
+ 
+@@ -127,7 +155,15 @@
+   const bool supportsVideo = nsCocoaFeatures::OnMavericksOrLater()
+                                ? sIsVTAvailable
+                                : sIsVDAAvailable;
+-  return (sIsCoreMediaAvailable &&
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++  // Require Init() (which sets CANoAudioComponentPlugIns=1) instead of
++  // claiming unconditional support before AppleDecoderModule is initialized;
++  // still allow AudioToolbox PPC AAC/MP3 even when CoreMedia is absent.
++  const bool supportsAudio = sInitialized;
++#else
++  const bool supportsAudio = sIsCoreMediaAvailable;
++#endif
++  return (supportsAudio &&
+           (aMimeType.EqualsLiteral("audio/mpeg") ||
+            aMimeType.EqualsLiteral("audio/mp4a-latm"))) ||
+     (supportsVideo &&
+diff -ruN a/platform/dom/media/platforms/apple/AppleVDADecoder.cpp b/platform/dom/media/platforms/apple/AppleVDADecoder.cpp
+--- a/platform/dom/media/platforms/apple/AppleVDADecoder.cpp	2026-12-23 15:19:41.491869246 -0800
++++ b/platform/dom/media/platforms/apple/AppleVDADecoder.cpp	2026-12-23 15:19:41.563869244 -0800
+@@ -94,7 +94,7 @@
+   , mUseSoftwareImages(true)
+   , mIs106(false)
+ #else
+-  , mUseSoftwareImages(false)
++  , mUseSoftwareImages(!MacIOSurfaceLib::isInit())
+   , mIs106(!nsCocoaFeatures::OnLionOrLater())
+ #endif
+   , mMonitor("AppleVideoDecoder")
+@@ -231,6 +231,11 @@
+                  VDADecodeInfoFlags infoFlags,
+                  CVImageBufferRef image)
+ {
++  if (!frameInfo) {
++    NS_WARNING("AppleVDADecoder callback received null frameInfo");
++    return;
++  }
++
+   LOG("AppleVDADecoder[%s] status %d flags %d retainCount %ld",
+       __func__, status, infoFlags, CFGetRetainCount(frameInfo));
+ 
+@@ -253,28 +258,30 @@
+   AppleVDADecoder* decoder =
+     static_cast<AppleVDADecoder*>(decompressionOutputRefCon);
+ 
+-  AutoCFRelease<CFNumberRef> ptsref =
++  // CFDictionaryGetValue follows the Get Rule (returns unretained +0 refs);
++  // wrapping them in AutoCFRelease over-releases every CFNumberRef per frame.
++  CFNumberRef ptsref =
+     (CFNumberRef)CFDictionaryGetValue(frameInfo, CFSTR("FRAME_PTS"));
+-  AutoCFRelease<CFNumberRef> dtsref =
++  CFNumberRef dtsref =
+     (CFNumberRef)CFDictionaryGetValue(frameInfo, CFSTR("FRAME_DTS"));
+-  AutoCFRelease<CFNumberRef> durref =
++  CFNumberRef durref =
+     (CFNumberRef)CFDictionaryGetValue(frameInfo, CFSTR("FRAME_DURATION"));
+-  AutoCFRelease<CFNumberRef> boref =
++  CFNumberRef boref =
+     (CFNumberRef)CFDictionaryGetValue(frameInfo, CFSTR("FRAME_OFFSET"));
+-  AutoCFRelease<CFNumberRef> kfref =
++  CFNumberRef kfref =
+     (CFNumberRef)CFDictionaryGetValue(frameInfo, CFSTR("FRAME_KEYFRAME"));
+ 
+-  int64_t dts;
+-  int64_t pts;
+-  int64_t duration;
+-  int64_t byte_offset;
+-  char is_sync_point;
+-
+-  CFNumberGetValue(ptsref, kCFNumberSInt64Type, &pts);
+-  CFNumberGetValue(dtsref, kCFNumberSInt64Type, &dts);
+-  CFNumberGetValue(durref, kCFNumberSInt64Type, &duration);
+-  CFNumberGetValue(boref, kCFNumberSInt64Type, &byte_offset);
+-  CFNumberGetValue(kfref, kCFNumberSInt8Type, &is_sync_point);
++  int64_t dts = 0;
++  int64_t pts = 0;
++  int64_t duration = 0;
++  int64_t byte_offset = 0;
++  char is_sync_point = 0;
++
++  if (ptsref) CFNumberGetValue(ptsref, kCFNumberSInt64Type, &pts);
++  if (dtsref) CFNumberGetValue(dtsref, kCFNumberSInt64Type, &dts);
++  if (durref) CFNumberGetValue(durref, kCFNumberSInt64Type, &duration);
++  if (boref) CFNumberGetValue(boref, kCFNumberSInt64Type, &byte_offset);
++  if (kfref) CFNumberGetValue(kfref, kCFNumberSInt8Type, &is_sync_point);
+ 
+   AppleVDADecoder::AppleFrameRef frameRef(
+       media::TimeUnit::FromMicroseconds(dts),

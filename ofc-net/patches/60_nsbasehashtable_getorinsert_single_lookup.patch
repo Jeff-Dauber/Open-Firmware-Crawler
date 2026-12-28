@@ -1,0 +1,15 @@
+--- a/platform/xpcom/glue/nsBaseHashtable.h
++++ b/platform/xpcom/glue/nsBaseHashtable.h
+@@ -122,12 +122,7 @@
+    */
+   DataType& GetOrInsert(const KeyType& aKey)
+   {
+-    EntryType* ent = this->GetEntry(aKey);
+-    if (ent) {
+-      return ent->mData;
+-    }
+-
+-    ent = this->PutEntry(aKey);
++    EntryType* ent = this->PutEntry(aKey);
+     return ent->mData;
+   }

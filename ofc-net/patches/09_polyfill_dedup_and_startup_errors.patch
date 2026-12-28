@@ -1,0 +1,36 @@
+--- a/basilisk/internaluserscripts/components/internaluserscripts.js
++++ b/basilisk/internaluserscripts/components/internaluserscripts.js
+@@ -20,6 +20,7 @@ const PREF_ENABLED = "browser.internal-userscripts.enabled";
+ 
+ function InternalUserscriptsService() {
+   this.wrappedJSObject = this;
++  this._injectedWindows = new WeakSet();
+ }
+ 
+ InternalUserscriptsService.prototype = {
+@@ -98,7 +99,25 @@ InternalUserscriptsService.prototype = {
+       }
+     } catch (e) {}
+     let contentWin = win.wrappedJSObject || win;
++    if (this._injectedWindows.has(contentWin)) {
++      return;
++    }
++    this._injectedWindows.add(contentWin);
++    let isTopWindow = true;
++    try {
++      isTopWindow = win === win.top;
++    } catch (e) {}
++    let debugLogging = false;
++    try {
++      debugLogging = Services.prefs.getBoolPref(
++        "browser.internal-userscripts.debug",
++        false,
++      );
++    } catch (e) {}
+     let logPolyfill = function (name, source) {
++      if (!isTopWindow && !debugLogging) {
++        return;
++      }
+       try {
+         if (
+           contentWin.console &&

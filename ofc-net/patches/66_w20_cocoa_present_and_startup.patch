@@ -1,0 +1,74 @@
+--- a/platform/widget/cocoa/RectTextureImage.h
++++ b/platform/widget/cocoa/RectTextureImage.h
+@@ -53,7 +53,7 @@
+     RefPtr<gfx::DrawTarget> drawTarget = BeginUpdate(aNewSize, aDirtyRegion);
+     if (drawTarget) {
+       aCallback(drawTarget, GetUpdateRegion(), std::forward<Args>(aArgs)...);
+-      EndUpdate();
++      EndUpdate(true);
+     }
+   }
+ 
+--- a/platform/widget/cocoa/RectTextureImage.mm
++++ b/platform/widget/cocoa/RectTextureImage.mm
+@@ -59,8 +59,9 @@
+ LayoutDeviceIntSize
+ RectTextureImage::TextureSizeForSize(const LayoutDeviceIntSize& aSize)
+ {
+-  return LayoutDeviceIntSize(NextPowerOfTwo(aSize.width),
+-                             NextPowerOfTwo(aSize.height));
++  // OFC-Net W20: LOCAL_GL_TEXTURE_RECTANGLE_ARB supports NPOT natively on NV43;
++  // avoid doubling 1280x800 (4.09 MB) up to 2048x1024 (8.39 MB).
++  return aSize;
+ }
+ #endif
+ 
+@@ -121,7 +122,7 @@
+     int32_t stride = size.width * gfx::BytesPerPixel(format);
+     mUpdateDrawTargetData = MakeUnique<unsigned char[]>(stride * size.height);
+     mUpdateDrawTarget =
+-      gfx::Factory::CreateDrawTargetForData(gfx::BackendType::COREGRAPHICS,
++      gfx::Factory::CreateDrawTargetForData(gfx::BackendType::SKIA,
+                                             mUpdateDrawTargetData.get(), size,
+                                             stride, format);
+     mBufferSize = neededBufferSize;
+@@ -151,7 +152,9 @@
+ static bool
+ CanUploadSubtextures()
+ {
+-  return false;
++  // OFC-Net W20: Fixed double-offset bug below so dirty-rect glTexSubImage2D
++  // uploads only changed pixels (e.g. 4 KB caret blink vs 8.39 MB full frame).
++  return true;
+ }
+ #endif
+ 
+@@ -179,12 +182,12 @@
+       LayoutDeviceIntRect(LayoutDeviceIntPoint(0, 0), mTextureSize);
+   }
+ 
+-  gfx::IntPoint srcPoint = updateRegion.GetBounds().TopLeft().ToUnknownPoint();
+   gfx::SurfaceFormat format = mUpdateDrawTarget->GetFormat();
+   int bpp = gfx::BytesPerPixel(format);
+   int32_t stride = mBufferSize.width * bpp;
++  // OFC-Net W20: Pass base pointer un-offset; UploadImageDataToTexture adds
++  // DataOffset(rect.TopLeft(), stride, format) per dirty rect internally.
+   unsigned char* data = mUpdateDrawTargetData.get();
+-  data += srcPoint.y * stride + srcPoint.x * bpp;
+ 
+   UploadImageDataToTexture(mGLContext, data, stride, format,
+                            updateRegion.ToUnknownRegion(), mTexture,
+--- a/platform/widget/cocoa/nsChildView.mm
++++ b/platform/widget/cocoa/nsChildView.mm
+@@ -3955,8 +3955,10 @@
+                                  LOCAL_GL_ONE, LOCAL_GL_ONE);
+   mGLContext->fEnable(LOCAL_GL_BLEND);
+ 
++  // OFC-Net W20: Disable dithering on GeForceFXGLDriverPPC (NV43) and skip unused depth clear.
++  mGLContext->fDisable(LOCAL_GL_DITHER);
+   mGLContext->fClearColor(0.0, 0.0, 0.0, 0.0);
+-  mGLContext->fClear(LOCAL_GL_COLOR_BUFFER_BIT | LOCAL_GL_DEPTH_BUFFER_BIT);
++  mGLContext->fClear(LOCAL_GL_COLOR_BUFFER_BIT);
+ 
+   mGLContext->fEnable(LOCAL_GL_TEXTURE_RECTANGLE_ARB);
+ }

@@ -1,0 +1,1120 @@
+--- /root/ofc_net_w23_orig/platform/gfx/ycbcr/scale_yuv_argb.cpp	2026-12-22 08:50:32.000000000 -0800
++++ /root/ofc_net_build_src/platform/gfx/ycbcr/scale_yuv_argb.cpp	2026-12-23 11:16:55.895147086 -0800
+@@ -24,6 +24,14 @@
+ #include "libyuv/video_common.h"
+ #include "mozilla/Assertions.h"
+ 
++#if defined(__ALTIVEC__) && (MOZ_BIG_ENDIAN || defined(__BIG_ENDIAN__))
++#include <altivec.h>
++#undef vector
++#undef pixel
++#undef bool
++#define OFC_HAVE_I422_ALTIVEC 1
++#endif
++
+ #ifdef __cplusplus
+ namespace libyuv {
+ extern "C" {
+@@ -129,9 +137,120 @@
+   void (*MoveToNextRow)(YUVBuferIter& iter);
+ };
+ 
++#if defined(OFC_HAVE_I422_ALTIVEC)
++static void I422ToRGBARow_AltiVec(const uint8_t* src_y,
++                                  const uint8_t* src_u,
++                                  const uint8_t* src_v,
++                                  uint8_t* rgb_buf,
++                                  const struct YuvConstants* yuvconstants,
++                                  int width) {
++  if (width < 8 || yuvconstants->kYToRgb[0] < 0) {
++    I422ToRGBARow_C(src_y, src_u, src_v, rgb_buf, yuvconstants, width);
++    return;
++  }
++  const int16_t ub = (int16_t)yuvconstants->kUVToB[0];
++  const int16_t ug = (int16_t)yuvconstants->kUVToG[0];
++  const int16_t vg = (int16_t)yuvconstants->kUVToG[1];
++  const int16_t vr = (int16_t)yuvconstants->kUVToR[1];
++  const uint16_t yg = (uint16_t)yuvconstants->kYToRgb[0];
++  const int32_t yb = (int32_t)yuvconstants->kYBiasToRgb[0];
++
++  const __vector signed short vub = { ub, 0, ub, 0, ub, 0, ub, 0 };
++  const __vector signed short vug = { ug, 0, ug, 0, ug, 0, ug, 0 };
++  const __vector signed short vvg = { vg, 0, vg, 0, vg, 0, vg, 0 };
++  const __vector signed short vvr = { vr, 0, vr, 0, vr, 0, vr, 0 };
++  const __vector unsigned short vyg = { yg, yg, yg, yg, yg, yg, yg, yg };
++  const __vector signed int vyb = { yb, yb, yb, yb };
++  const __vector signed int vzero_i = { 0, 0, 0, 0 };
++  const __vector unsigned int v16 = { 16, 16, 16, 16 };
++  const __vector unsigned int v6 = { 6, 6, 6, 6 };
++  const __vector unsigned char v255 = vec_splat_u8(-1);
++
++  int x = 0;
++  for (; x <= width - 8; x += 8) {
++    // Load 8 Y bytes and scale each by 0x0101 = 257 into uint16_t[8].
++    const uint16_t y0 = (uint16_t)(src_y[0] * 0x0101u);
++    const uint16_t y1 = (uint16_t)(src_y[1] * 0x0101u);
++    const uint16_t y2 = (uint16_t)(src_y[2] * 0x0101u);
++    const uint16_t y3 = (uint16_t)(src_y[3] * 0x0101u);
++    const uint16_t y4 = (uint16_t)(src_y[4] * 0x0101u);
++    const uint16_t y5 = (uint16_t)(src_y[5] * 0x0101u);
++    const uint16_t y6 = (uint16_t)(src_y[6] * 0x0101u);
++    const uint16_t y7 = (uint16_t)(src_y[7] * 0x0101u);
++    const __vector unsigned short vy32 __attribute__((aligned(16))) = {
++      y0, y1, y2, y3, y4, y5, y6, y7
++    };
++
++    const int16_t u0 = (int16_t)src_u[0] - 128;
++    const int16_t u1 = (int16_t)src_u[1] - 128;
++    const int16_t u2 = (int16_t)src_u[2] - 128;
++    const int16_t u3 = (int16_t)src_u[3] - 128;
++    const int16_t v0 = (int16_t)src_v[0] - 128;
++    const int16_t v1 = (int16_t)src_v[1] - 128;
++    const int16_t v2 = (int16_t)src_v[2] - 128;
++    const int16_t v3 = (int16_t)src_v[3] - 128;
++
++    const __vector signed short vu = { u0, 0, u1, 0, u2, 0, u3, 0 };
++    const __vector signed short vv = { v0, 0, v1, 0, v2, 0, v3, 0 };
++
++    // Exact 32-bit products in lanes 0,1,2,3 (matching both even and odd Y pixels).
++    const __vector signed int vdb = vec_mule(vu, vub);
++    const __vector signed int vdg = vec_sub(vzero_i, vec_add(vec_mule(vu, vug), vec_mule(vv, vvg)));
++    const __vector signed int vdr = vec_mule(vv, vvr);
++
++    const __vector signed int y1_e = vec_add((__vector signed int)vec_sr(vec_mule(vy32, vyg), v16), vyb);
++    const __vector signed int y1_o = vec_add((__vector signed int)vec_sr(vec_mulo(vy32, vyg), v16), vyb);
++
++    const __vector signed int b_e = vec_sra(vec_add(y1_e, vdb), v6);
++    const __vector signed int b_o = vec_sra(vec_add(y1_o, vdb), v6);
++    const __vector signed int g_e = vec_sra(vec_add(y1_e, vdg), v6);
++    const __vector signed int g_o = vec_sra(vec_add(y1_o, vdg), v6);
++    const __vector signed int r_e = vec_sra(vec_add(y1_e, vdr), v6);
++    const __vector signed int r_o = vec_sra(vec_add(y1_o, vdr), v6);
++
++    const __vector signed short b_16 = vec_mergeh(vec_packs(b_e, b_e), vec_packs(b_o, b_o));
++    const __vector signed short g_16 = vec_mergeh(vec_packs(g_e, g_e), vec_packs(g_o, g_o));
++    const __vector signed short r_16 = vec_mergeh(vec_packs(r_e, r_e), vec_packs(r_o, r_o));
++
++    const __vector unsigned char b_u8 = vec_packsu(b_16, b_16);
++    const __vector unsigned char g_u8 = vec_packsu(g_16, g_16);
++    const __vector unsigned char r_u8 = vec_packsu(r_16, r_16);
++
++    // Big-endian RGBA layout matching I422ToRGBARow_C: [255, B, G, R].
++    const __vector unsigned char vAB = vec_mergeh(v255, b_u8);
++    const __vector unsigned char vGR = vec_mergeh(g_u8, r_u8);
++    const __vector unsigned char out0 = (__vector unsigned char)vec_mergeh(
++        (__vector unsigned short)vAB, (__vector unsigned short)vGR);
++    const __vector unsigned char out1 = (__vector unsigned char)vec_mergel(
++        (__vector unsigned short)vAB, (__vector unsigned short)vGR);
++
++    if (IS_ALIGNED(rgb_buf, 16)) {
++      vec_st(out0, 0, rgb_buf);
++      vec_st(out1, 16, rgb_buf);
++    } else {
++      uint8_t tmp[32] __attribute__((aligned(16)));
++      vec_st(out0, 0, tmp);
++      vec_st(out1, 16, tmp);
++      memcpy(rgb_buf, tmp, 32);
++    }
++    src_y += 8;
++    src_u += 4;
++    src_v += 4;
++    rgb_buf += 32;
++  }
++  if (x < width) {
++    I422ToRGBARow_C(src_y, src_u, src_v, rgb_buf, yuvconstants, width - x);
++  }
++}
++#endif
++
+ void YUVBuferIter_InitI422(YUVBuferIter& iter) {
+ #if MOZ_BIG_ENDIAN
++#if defined(OFC_HAVE_I422_ALTIVEC)
++  iter.YUVToARGBRow = I422ToRGBARow_AltiVec;
++#else
+   iter.YUVToARGBRow = I422ToRGBARow_C;
++#endif
+ #else
+   iter.YUVToARGBRow = I422ToARGBRow_C;
+ #endif
+--- /root/ofc_net_w23_orig/platform/media/libyuv/source/row_common.cc	2026-12-22 08:50:32.000000000 -0800
++++ /root/ofc_net_build_src/platform/media/libyuv/source/row_common.cc	2026-12-23 11:34:30.303079295 -0800
+@@ -2630,6 +2630,14 @@
+   }
+ }
+ 
++#if defined(__ALTIVEC__) && (defined(__BIG_ENDIAN__) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__))
++#include <altivec.h>
++#undef vector
++#undef pixel
++#undef bool
++#define OFC_LIBYUV_I422_ALTIVEC 1
++#endif
++
+ void I422ToRGBARow_C(const uint8_t* src_y,
+                      const uint8_t* src_u,
+                      const uint8_t* src_v,
+@@ -2637,6 +2645,88 @@
+                      const struct YuvConstants* yuvconstants,
+                      int width) {
+   int x;
++#if defined(OFC_LIBYUV_I422_ALTIVEC)
++  if (width >= 8 && yuvconstants->kYToRgb[0] >= 0) {
++    const int16_t ub = (int16_t)yuvconstants->kUVToB[0];
++    const int16_t ug = (int16_t)yuvconstants->kUVToG[0];
++    const int16_t vg = (int16_t)yuvconstants->kUVToG[1];
++    const int16_t vr = (int16_t)yuvconstants->kUVToR[1];
++    const uint16_t yg = (uint16_t)yuvconstants->kYToRgb[0];
++    const int32_t yb = (int32_t)yuvconstants->kYBiasToRgb[0];
++
++    const __vector signed short vub = { ub, 0, ub, 0, ub, 0, ub, 0 };
++    const __vector signed short vug = { ug, 0, ug, 0, ug, 0, ug, 0 };
++    const __vector signed short vvg = { vg, 0, vg, 0, vg, 0, vg, 0 };
++    const __vector signed short vvr = { vr, 0, vr, 0, vr, 0, vr, 0 };
++    const __vector unsigned short vyg = { yg, yg, yg, yg, yg, yg, yg, yg };
++    const __vector signed int vyb = { yb, yb, yb, yb };
++    const __vector signed int vzero_i = { 0, 0, 0, 0 };
++    const __vector unsigned int v16 = { 16, 16, 16, 16 };
++    const __vector unsigned int v6 = { 6, 6, 6, 6 };
++    const __vector unsigned char v255 = vec_splat_u8(-1);
++
++    while (width >= 8) {
++      const __vector unsigned short vy32 = {
++        (uint16_t)(src_y[0] * 0x0101u), (uint16_t)(src_y[1] * 0x0101u),
++        (uint16_t)(src_y[2] * 0x0101u), (uint16_t)(src_y[3] * 0x0101u),
++        (uint16_t)(src_y[4] * 0x0101u), (uint16_t)(src_y[5] * 0x0101u),
++        (uint16_t)(src_y[6] * 0x0101u), (uint16_t)(src_y[7] * 0x0101u)
++      };
++      const __vector signed short vu = {
++        (int16_t)((int16_t)src_u[0] - 128), 0, (int16_t)((int16_t)src_u[1] - 128), 0,
++        (int16_t)((int16_t)src_u[2] - 128), 0, (int16_t)((int16_t)src_u[3] - 128), 0
++      };
++      const __vector signed short vv = {
++        (int16_t)((int16_t)src_v[0] - 128), 0, (int16_t)((int16_t)src_v[1] - 128), 0,
++        (int16_t)((int16_t)src_v[2] - 128), 0, (int16_t)((int16_t)src_v[3] - 128), 0
++      };
++
++      const __vector signed int vdb = vec_mule(vu, vub);
++      const __vector signed int vdg = vec_sub(vzero_i, vec_add(vec_mule(vu, vug), vec_mule(vv, vvg)));
++      const __vector signed int vdr = vec_mule(vv, vvr);
++
++      const __vector signed int y1_e = vec_add((__vector signed int)vec_sr(vec_mule(vy32, vyg), v16), vyb);
++      const __vector signed int y1_o = vec_add((__vector signed int)vec_sr(vec_mulo(vy32, vyg), v16), vyb);
++
++      const __vector signed int b_e = vec_sra(vec_add(y1_e, vdb), v6);
++      const __vector signed int b_o = vec_sra(vec_add(y1_o, vdb), v6);
++      const __vector signed int g_e = vec_sra(vec_add(y1_e, vdg), v6);
++      const __vector signed int g_o = vec_sra(vec_add(y1_o, vdg), v6);
++      const __vector signed int r_e = vec_sra(vec_add(y1_e, vdr), v6);
++      const __vector signed int r_o = vec_sra(vec_add(y1_o, vdr), v6);
++
++      const __vector signed short b_16 = vec_mergeh(vec_packs(b_e, b_e), vec_packs(b_o, b_o));
++      const __vector signed short g_16 = vec_mergeh(vec_packs(g_e, g_e), vec_packs(g_o, g_o));
++      const __vector signed short r_16 = vec_mergeh(vec_packs(r_e, r_e), vec_packs(r_o, r_o));
++
++      const __vector unsigned char b_u8 = vec_packsu(b_16, b_16);
++      const __vector unsigned char g_u8 = vec_packsu(g_16, g_16);
++      const __vector unsigned char r_u8 = vec_packsu(r_16, r_16);
++
++      const __vector unsigned char vAB = vec_mergeh(v255, b_u8);
++      const __vector unsigned char vGR = vec_mergeh(g_u8, r_u8);
++      const __vector unsigned char out0 = (__vector unsigned char)vec_mergeh(
++          (__vector unsigned short)vAB, (__vector unsigned short)vGR);
++      const __vector unsigned char out1 = (__vector unsigned char)vec_mergel(
++          (__vector unsigned short)vAB, (__vector unsigned short)vGR);
++
++      if (IS_ALIGNED(rgb_buf, 16)) {
++        vec_st(out0, 0, rgb_buf);
++        vec_st(out1, 16, rgb_buf);
++      } else {
++        uint8_t tmp[32] __attribute__((aligned(16)));
++        vec_st(out0, 0, tmp);
++        vec_st(out1, 16, tmp);
++        memcpy(rgb_buf, tmp, 32);
++      }
++      src_y += 8;
++      src_u += 4;
++      src_v += 4;
++      rgb_buf += 32;
++      width -= 8;
++    }
++  }
++#endif
+   for (x = 0; x < width - 1; x += 2) {
+     YuvPixel(src_y[0], src_u[0], src_v[0], rgb_buf + 1, rgb_buf + 2,
+              rgb_buf + 3, yuvconstants);
+--- /root/ofc_net_w23_orig/platform/gfx/skia/skia/src/core/SkBitmapProcState.cpp	2026-12-22 08:50:32.000000000 -0800
++++ /root/ofc_net_build_src/platform/gfx/skia/skia/src/core/SkBitmapProcState.cpp	2026-12-23 11:34:30.303079295 -0800
+@@ -18,6 +18,14 @@
+ #include "SkPixelRef.h"
+ #include "SkImageEncoder.h"
+ #include "SkResourceCache.h"
++#include <string.h>
++#if defined(__ALTIVEC__)
++#include <altivec.h>
++#undef vector
++#undef pixel
++#undef bool
++#define OFC_HAVE_FILTER_DX_ALTIVEC 1
++#endif
+ 
+ #if defined(SK_ARM_HAS_NEON) || defined(SK_ARM_HAS_OPTIONAL_NEON)
+ // These are defined in src/opts/SkBitmapProcState_arm_neon.cpp
+@@ -36,6 +44,170 @@
+ #include "SkBitmapProcState_filter.h"
+ #include "SkBitmapProcState_procs.h"
+ 
++// OFC-Net W23: AltiVec 4-pixel separable bilinear path for S32_opaque_D32_filter_DX.
++// Max lane value: 255 * 16 * 16 = 65,280 < 65,536 (exact unsigned 16-bit vec_mladd).
++static void S32_opaque_D32_filter_DX_PPC(const SkBitmapProcState& s,
++                                         const uint32_t* SK_RESTRICT xy,
++                                         int count, SkPMColor* SK_RESTRICT colors) {
++    SkASSERT(count > 0 && colors != nullptr);
++    const char* SK_RESTRICT srcAddr = (const char*)s.fPixmap.addr();
++    size_t rb = s.fPixmap.rowBytes();
++    uint32_t XY = *xy++;
++    unsigned y0 = XY >> 14;
++    const SkPMColor* SK_RESTRICT row0 = (const SkPMColor*)(srcAddr + (y0 >> 4) * rb);
++    const SkPMColor* SK_RESTRICT row1 = (const SkPMColor*)(srcAddr + (XY & 0x3FFF) * rb);
++    unsigned subY = y0 & 0xF;
++    const uint32_t mask = 0xFF00FFu;
++
++    if (subY == 0 || row0 == row1) {
++        do {
++            uint32_t XX = *xy++;
++            unsigned x0 = XX >> 14;
++            unsigned subX = x0 & 0xF;
++            x0 >>= 4;
++            SkPMColor c0 = row0[x0];
++            if (subX == 0) {
++                *colors++ = c0;
++            } else {
++                SkPMColor c1 = row0[XX & 0x3FFF];
++                if (c0 == c1) {
++                    *colors++ = c0;
++                } else {
++                    unsigned s1 = subX << 4;
++                    unsigned s0 = 256u - s1;
++                    uint32_t lo = (c0 & mask) * s0 + (c1 & mask) * s1;
++                    uint32_t hi = ((c0 >> 8) & mask) * s0 + ((c1 >> 8) & mask) * s1;
++                    *colors++ = ((lo >> 8) & mask) | (hi & ~mask);
++                }
++            }
++        } while (--count != 0);
++        return;
++    }
++
++#if defined(OFC_HAVE_FILTER_DX_ALTIVEC)
++    if (count >= 4) {
++        const __vector unsigned char vZero8 = vec_splat_u8(0);
++        const __vector unsigned short vZero16 = vec_splat_u16(0);
++        const __vector unsigned short v16 = { 16, 16, 16, 16, 16, 16, 16, 16 };
++        const __vector unsigned short v8 = vec_splat_u16(8);
++        const uint16_t sy = (uint16_t)subY;
++        const __vector unsigned short wy1 = { sy, sy, sy, sy, sy, sy, sy, sy };
++        const __vector unsigned short wy0 = vec_sub(v16, wy1);
++
++        while (count >= 4) {
++            uint32_t XX0 = xy[0];
++            uint32_t XX1 = xy[1];
++            uint32_t XX2 = xy[2];
++            uint32_t XX3 = xy[3];
++            xy += 4;
++            count -= 4;
++
++            unsigned x0_0 = XX0 >> 18, sx0 = (XX0 >> 14) & 0xFu, x1_0 = XX0 & 0x3FFFu;
++            unsigned x0_1 = XX1 >> 18, sx1 = (XX1 >> 14) & 0xFu, x1_1 = XX1 & 0x3FFFu;
++            unsigned x0_2 = XX2 >> 18, sx2 = (XX2 >> 14) & 0xFu, x1_2 = XX2 & 0x3FFFu;
++            unsigned x0_3 = XX3 >> 18, sx3 = (XX3 >> 14) & 0xFu, x1_3 = XX3 & 0x3FFFu;
++
++            uint32_t p00[4] __attribute__((aligned(16))) = { row0[x0_0], row0[x0_1], row0[x0_2], row0[x0_3] };
++            uint32_t p01[4] __attribute__((aligned(16))) = { row0[x1_0], row0[x1_1], row0[x1_2], row0[x1_3] };
++            uint32_t p10[4] __attribute__((aligned(16))) = { row1[x0_0], row1[x0_1], row1[x0_2], row1[x0_3] };
++            uint32_t p11[4] __attribute__((aligned(16))) = { row1[x1_0], row1[x1_1], row1[x1_2], row1[x1_3] };
++
++            uint32_t ref = p00[0];
++            uint32_t diff = (p00[1] ^ ref) | (p00[2] ^ ref) | (p00[3] ^ ref)
++                          | (p01[0] ^ ref) | (p01[1] ^ ref) | (p01[2] ^ ref) | (p01[3] ^ ref)
++                          | (p10[0] ^ ref) | (p10[1] ^ ref) | (p10[2] ^ ref) | (p10[3] ^ ref)
++                          | (p11[0] ^ ref) | (p11[1] ^ ref) | (p11[2] ^ ref) | (p11[3] ^ ref);
++            if (diff == 0) {
++                colors[0] = ref; colors[1] = ref; colors[2] = ref; colors[3] = ref;
++                colors += 4;
++                continue;
++            }
++
++            const __vector unsigned char vP00 = vec_ld(0, (const unsigned char*)p00);
++            const __vector unsigned char vP01 = vec_ld(0, (const unsigned char*)p01);
++            const __vector unsigned char vP10 = vec_ld(0, (const unsigned char*)p10);
++            const __vector unsigned char vP11 = vec_ld(0, (const unsigned char*)p11);
++
++            const __vector unsigned short a00Hi = (__vector unsigned short)vec_mergeh(vZero8, vP00);
++            const __vector unsigned short a00Lo = (__vector unsigned short)vec_mergel(vZero8, vP00);
++            const __vector unsigned short a01Hi = (__vector unsigned short)vec_mergeh(vZero8, vP01);
++            const __vector unsigned short a01Lo = (__vector unsigned short)vec_mergel(vZero8, vP01);
++            const __vector unsigned short a10Hi = (__vector unsigned short)vec_mergeh(vZero8, vP10);
++            const __vector unsigned short a10Lo = (__vector unsigned short)vec_mergel(vZero8, vP10);
++            const __vector unsigned short a11Hi = (__vector unsigned short)vec_mergeh(vZero8, vP11);
++            const __vector unsigned short a11Lo = (__vector unsigned short)vec_mergel(vZero8, vP11);
++
++            const uint16_t s0 = (uint16_t)sx0, s1 = (uint16_t)sx1;
++            const uint16_t s2 = (uint16_t)sx2, s3 = (uint16_t)sx3;
++            const __vector unsigned short wx1Hi = { s0, s0, s0, s0, s1, s1, s1, s1 };
++            const __vector unsigned short wx1Lo = { s2, s2, s2, s2, s3, s3, s3, s3 };
++            const __vector unsigned short wx0Hi = vec_sub(v16, wx1Hi);
++            const __vector unsigned short wx0Lo = vec_sub(v16, wx1Lo);
++
++            const __vector unsigned short h0Hi = vec_mladd(a00Hi, wx0Hi, vec_mladd(a01Hi, wx1Hi, vZero16));
++            const __vector unsigned short h1Hi = vec_mladd(a10Hi, wx0Hi, vec_mladd(a11Hi, wx1Hi, vZero16));
++            const __vector unsigned short h0Lo = vec_mladd(a00Lo, wx0Lo, vec_mladd(a01Lo, wx1Lo, vZero16));
++            const __vector unsigned short h1Lo = vec_mladd(a10Lo, wx0Lo, vec_mladd(a11Lo, wx1Lo, vZero16));
++
++            const __vector unsigned short outHi = vec_sr(vec_mladd(h0Hi, wy0, vec_mladd(h1Hi, wy1, vZero16)), v8);
++            const __vector unsigned short outLo = vec_sr(vec_mladd(h0Lo, wy0, vec_mladd(h1Lo, wy1, vZero16)), v8);
++            const __vector unsigned char vOut = vec_packsu((__vector signed short)outHi, (__vector signed short)outLo);
++
++            if ((((uintptr_t)colors) & 15u) == 0) {
++                vec_st(vOut, 0, (unsigned char*)colors);
++            } else {
++                uint8_t tmp[16] __attribute__((aligned(16)));
++                vec_st(vOut, 0, tmp);
++                memcpy(colors, tmp, 16);
++            }
++            colors += 4;
++        }
++        if (count == 0) {
++            return;
++        }
++    }
++#endif
++
++    const int y16 = (int)(subY << 4);
++    const int invY16 = 256 - y16;
++    while (count > 0) {
++        count--;
++        uint32_t XX = *xy++;
++        unsigned x0 = XX >> 14;
++        unsigned x1 = XX & 0x3FFF;
++        unsigned subX = x0 & 0xF;
++        x0 >>= 4;
++        SkPMColor a00 = row0[x0];
++        SkPMColor a10 = row1[x0];
++        if (subX == 0) {
++            if (a00 == a10) {
++                *colors++ = a00;
++            } else {
++                uint32_t lo = (a00 & mask) * invY16 + (a10 & mask) * y16;
++                uint32_t hi = ((a00 >> 8) & mask) * invY16 + ((a10 >> 8) & mask) * y16;
++                *colors++ = ((lo >> 8) & mask) | (hi & ~mask);
++            }
++        } else {
++            SkPMColor a01 = row0[x1];
++            SkPMColor a11 = row1[x1];
++            if (a00 == a01 && a00 == a10 && a00 == a11) {
++                *colors++ = a00;
++            } else {
++                int x16 = (int)(subX << 4);
++                int xyW = (int)(subX * subY);
++                int s00 = invY16 - x16 + xyW;
++                int s01 = x16 - xyW;
++                int s10 = y16 - xyW;
++                uint32_t lo = (a00 & mask) * s00 + (a01 & mask) * s01
++                            + (a10 & mask) * s10 + (a11 & mask) * xyW;
++                uint32_t hi = ((a00 >> 8) & mask) * s00 + ((a01 >> 8) & mask) * s01
++                            + ((a10 >> 8) & mask) * s10 + ((a11 >> 8) & mask) * xyW;
++                *colors++ = ((lo >> 8) & mask) | (hi & ~mask);
++            }
++        }
++    }
++}
++
+ SkBitmapProcInfo::SkBitmapProcInfo(const SkBitmapProvider& provider,
+                                    SkShader::TileMode tmx, SkShader::TileMode tmy,
+                                    SkSourceGammaTreatment treatment)
+@@ -308,7 +480,7 @@
+             S32_alpha_D32_nofilter_DX,
+             S32_opaque_D32_filter_DXDY,
+             S32_alpha_D32_filter_DXDY,
+-            S32_opaque_D32_filter_DX,
++            S32_opaque_D32_filter_DX_PPC,
+             S32_alpha_D32_filter_DX,
+ 
+             S16_opaque_D32_nofilter_DXDY,
+--- /root/ofc_net_w23_orig/platform/gfx/skia/skia/src/core/SkBlitMask_D32.cpp	2026-12-22 08:50:32.000000000 -0800
++++ /root/ofc_net_build_src/platform/gfx/skia/skia/src/core/SkBlitMask_D32.cpp	2026-12-23 11:16:55.895147086 -0800
+@@ -9,6 +9,14 @@
+ #include "SkColor.h"
+ #include "SkColorPriv.h"
+ #include "SkOpts.h"
++#include <string.h>
++#if defined(__ALTIVEC__)
++#include <altivec.h>
++#undef vector
++#undef pixel
++#undef bool
++#define OFC_HAVE_BLITMASK_ALTIVEC 1
++#endif
+ 
+ SkBlitMask::BlitLCD16RowProc SkBlitMask::BlitLCD16RowFactory(bool isOpaque) {
+     BlitLCD16RowProc proc = PlatformBlitRowProcs16(isOpaque);
+@@ -147,7 +155,67 @@
+ static void A8_RowProc_Opaque(
+         SkPMColor* SK_RESTRICT dst, const void* maskIn, const SkPMColor* SK_RESTRICT src, int count) {
+     const uint8_t* SK_RESTRICT mask = static_cast<const uint8_t*>(maskIn);
+-    for (int i = 0; i < count; ++i) {
++    int i = 0;
++#if defined(OFC_HAVE_BLITMASK_ALTIVEC)
++    const __vector unsigned char vZero8 = vec_splat_u8(0);
++    const __vector unsigned short v256 = { 256, 256, 256, 256, 256, 256, 256, 256 };
++    const __vector unsigned short vZero16 = vec_splat_u16(0);
++    const __vector unsigned short v8 = vec_splat_u16(8);
++    for (; i + 4 <= count; i += 4) {
++        uint32_t m4;
++        memcpy(&m4, mask + i, 4);
++        if (m4 == 0) {
++            continue;
++        }
++        if (m4 == 0xFFFFFFFFu) {
++            memcpy(dst + i, src + i, 16);
++            continue;
++        }
++        uint16_t s0 = (uint16_t)(mask[i + 0] + (mask[i + 0] >> 7));
++        uint16_t s1 = (uint16_t)(mask[i + 1] + (mask[i + 1] >> 7));
++        uint16_t s2 = (uint16_t)(mask[i + 2] + (mask[i + 2] >> 7));
++        uint16_t s3 = (uint16_t)(mask[i + 3] + (mask[i + 3] >> 7));
++        const __vector unsigned short scHi = { s0, s0, s0, s0, s1, s1, s1, s1 };
++        const __vector unsigned short scLo = { s2, s2, s2, s2, s3, s3, s3, s3 };
++        const __vector unsigned short invHi = vec_sub(v256, scHi);
++        const __vector unsigned short invLo = vec_sub(v256, scLo);
++
++        __vector unsigned char vSrc;
++        __vector unsigned char vDst;
++        uint8_t sTmp[16] __attribute__((aligned(16)));
++        uint8_t dTmp[16] __attribute__((aligned(16)));
++        if ((((uintptr_t)(src + i)) & 15u) == 0) {
++            vSrc = vec_ld(0, (const unsigned char*)(src + i));
++        } else {
++            memcpy(sTmp, src + i, 16);
++            vSrc = vec_ld(0, sTmp);
++        }
++        const bool dstAligned = ((((uintptr_t)(dst + i)) & 15u) == 0);
++        if (dstAligned) {
++            vDst = vec_ld(0, (const unsigned char*)(dst + i));
++        } else {
++            memcpy(dTmp, dst + i, 16);
++            vDst = vec_ld(0, dTmp);
++        }
++
++        const __vector unsigned short sHi = (__vector unsigned short)vec_mergeh(vZero8, vSrc);
++        const __vector unsigned short sLo = (__vector unsigned short)vec_mergel(vZero8, vSrc);
++        const __vector unsigned short dHi = (__vector unsigned short)vec_mergeh(vZero8, vDst);
++        const __vector unsigned short dLo = (__vector unsigned short)vec_mergel(vZero8, vDst);
++
++        // Max lane value: 255 * 256 = 65280 < 65536, exact unsigned 16-bit arithmetic.
++        const __vector unsigned short outHi = vec_sr(vec_mladd(dHi, invHi, vec_mladd(sHi, scHi, vZero16)), v8);
++        const __vector unsigned short outLo = vec_sr(vec_mladd(dLo, invLo, vec_mladd(sLo, scLo, vZero16)), v8);
++        const __vector unsigned char vOut = vec_packsu((__vector signed short)outHi, (__vector signed short)outLo);
++        if (dstAligned) {
++            vec_st(vOut, 0, (unsigned char*)(dst + i));
++        } else {
++            vec_st(vOut, 0, dTmp);
++            memcpy(dst + i, dTmp, 16);
++        }
++    }
++#endif
++    for (; i < count; ++i) {
+         int m = mask[i];
+         if (m) {
+             m += (m >> 7);
+--- /root/ofc_net_w23_orig/platform/netwerk/protocol/http/nsHttpChannel.cpp	2026-12-22 08:50:32.000000000 -0800
++++ /root/ofc_net_build_src/platform/netwerk/protocol/http/nsHttpChannel.cpp	2026-12-23 11:17:50.651143724 -0800
+@@ -99,6 +99,12 @@
+ #include "nsMixedContentBlocker.h"
+ #include "CacheStorageService.h"
+ #include "mozilla/net/SecFetch.h"
++#include "mozilla/Services.h"
++#include "nsIObserverService.h"
++#include "nsISupportsPrimitives.h"
++#include "nsThreadUtils.h"
++#include <stdlib.h>
++#include <string.h>
+ 
+ namespace mozilla { namespace net {
+ 
+@@ -108,6 +114,440 @@
+ // intercepted channel.
+ static uint64_t gNumIntercepted = 0;
+ 
++// OFC-Net W23: Zero-XPConnect C++ Pre-Connect Ad/Tracker/Preview Shield & Thumbnail Downscaler.
++static volatile uint32_t gOfcShieldAllowed = 0;
++static volatile uint32_t gOfcShieldBlocked = 0;
++static volatile uint32_t gOfcShieldGvAllowed = 0;
++static volatile uint32_t gOfcShieldGvBlockedAd = 0;
++static volatile uint32_t gOfcShieldAnWebpBlocked = 0;
++static volatile uint32_t gOfcShieldYtThumbDownscaled = 0;
++static volatile uint32_t gOfcShieldCnnImgDownscaled = 0;
++static bool gOfcShieldStatsRegistered = false;
++
++static const char* const kOfcAllowExact[] = {
++    "archive.org",
++    "cdn.cnn.com",
++    "cnn.com",
++    "edition.cnn.com",
++    "en.wikipedia.org",
++    "external-preview.redd.it",
++    "github.com",
++    "gitlab.com",
++    "i.redd.it",
++    "i.ytimg.com",
++    "i2.cdn.turner.com",
++    "ix.cnn.io",
++    "lite.cnn.com",
++    "m.youtube.com",
++    "macintoshgarden.org",
++    "media.cnn.com",
++    "old.reddit.com",
++    "preview.redd.it",
++    "reddit.com",
++    "styles.redditmedia.com",
++    "v.redd.it",
++    "www.cnn.com",
++    "www.reddit.com",
++    "www.youtube.com",
++    "youtube.com",
++    "yt3.ggpht.com"
++};
++static const size_t kOfcAllowExactLen = sizeof(kOfcAllowExact) / sizeof(kOfcAllowExact[0]);
++
++static const char* const kOfcAllowSuffix[] = {
++    "ggpht.com",
++    "googlevideo.com",
++    "ytimg.com"
++};
++static const size_t kOfcAllowSuffixLen = sizeof(kOfcAllowSuffix) / sizeof(kOfcAllowSuffix[0]);
++
++static const char* const kOfcBlockSuffix[] = {
++    "2o7.net",
++    "3lift.com",
++    "ad.cnn.com",
++    "addthis.com",
++    "adform.net",
++    "adnxs.com",
++    "adroll.com",
++    "ads-twitter.com",
++    "ads.cnn.com",
++    "ads.yahoo.com",
++    "adsafeprotected.com",
++    "adservice.google.com",
++    "adsrvr.org",
++    "advertising.com",
++    "advertising.wbd.com",
++    "agility.cnn.com",
++    "agkn.com",
++    "alb.reddit.com",
++    "amazon-adsystem.com",
++    "amplitude.com",
++    "analytics.google.com",
++    "analytics.tiktok.com",
++    "analytics.twitter.com",
++    "analytics.yahoo.com",
++    "aniview.com",
++    "app.link",
++    "attentivemobile.com",
++    "audience.cnn.com",
++    "audience.qa.cnn.com",
++    "bat.bing.com",
++    "bidswitch.net",
++    "bidvertiser.com",
++    "bluekai.com",
++    "bounceexchange.com",
++    "bouncex.net",
++    "branch.io",
++    "braze.com",
++    "bugsnag.com",
++    "casalemedia.com",
++    "chartbeat.com",
++    "chartbeat.net",
++    "civiccomputing.com",
++    "clarity.ms",
++    "collector.cdp.cnn.com",
++    "comscore.com",
++    "connatix.com",
++    "connect.facebook.net",
++    "consensu.org",
++    "contextweb.com",
++    "cookiebot.com",
++    "cookielaw.org",
++    "crazyegg.com",
++    "criteo.com",
++    "criteo.net",
++    "crwdcntrl.net",
++    "ct.pinterest.com",
++    "cxense.com",
++    "data.cnn.com",
++    "datadoghq.com",
++    "demdex.net",
++    "didomi.io",
++    "dotomi.com",
++    "doubleclick.net",
++    "doubleverify.com",
++    "dynatrace.com",
++    "events.reddit.com",
++    "events.redditmedia.com",
++    "exelator.com",
++    "flashtalking.com",
++    "fullstory.com",
++    "gemini.yahoo.com",
++    "geo.yahoo.com",
++    "google-analytics.com",
++    "googleadservices.com",
++    "googlesyndication.com",
++    "googletagmanager.com",
++    "gumgum.com",
++    "heap.io",
++    "heapanalytics.com",
++    "hotjar.com",
++    "iasds01.com",
++    "imrworldwide.com",
++    "indexww.com",
++    "innovid.com",
++    "iterable.com",
++    "kargo.com",
++    "ketch.com",
++    "klaviyo.com",
++    "krxd.net",
++    "launchdarkly.com",
++    "lightning.cnn.com",
++    "lijit.com",
++    "livefyre.com",
++    "liveramp.com",
++    "lotame.com",
++    "luckyorange.com",
++    "mathtag.com",
++    "medallia.com",
++    "media.net",
++    "mediavine.com",
++    "metrics.cnn.com",
++    "mgid.com",
++    "mixpanel.com",
++    "moatads.com",
++    "mookie1.com",
++    "mouseflow.com",
++    "nativo.com",
++    "newrelic.com",
++    "nr-data.net",
++    "omtrdc.net",
++    "onesignal.com",
++    "onetrust.com",
++    "openx.net",
++    "optimizely.com",
++    "osano.com",
++    "outbrain.com",
++    "parsely.com",
++    "permutive.com",
++    "piano.io",
++    "pixel.facebook.com",
++    "popads.net",
++    "primis.tech",
++    "propellerads.com",
++    "pubmatic.com",
++    "pushwoosh.com",
++    "px.ads.linkedin.com",
++    "qualtrics.com",
++    "quantcount.com",
++    "quantserve.com",
++    "registry.api.cnn.io",
++    "revcontent.com",
++    "rfihub.com",
++    "rhythmone.com",
++    "rlcdn.com",
++    "rollbar.com",
++    "rubiconproject.com",
++    "scorecardresearch.com",
++    "segment.com",
++    "segment.io",
++    "sentry.io",
++    "serving-sys.com",
++    "sharethis.com",
++    "sharethrough.com",
++    "sitescout.com",
++    "smartadserver.com",
++    "smetrics.cnn.com",
++    "snap.licdn.com",
++    "sonobi.com",
++    "sourcepoint.com",
++    "sovrn.com",
++    "sp.analytics.yahoo.com",
++    "spotxchange.com",
++    "sprinklr.com",
++    "taboola.com",
++    "tapad.com",
++    "teads.tv",
++    "tinypass.com",
++    "tr.snapchat.com",
++    "transcend.io",
++    "tremorhub.com",
++    "triplelift.com",
++    "trustarc.com",
++    "turn.com",
++    "udc.yahoo.com",
++    "undertone.com",
++    "usabilla.com",
++    "usercentrics.eu",
++    "w3-reporting.reddit.com",
++    "wbdprivacy.com",
++    "wknd.ai",
++    "wopr.turnerapps.com",
++    "yieldmo.com",
++    "z.cdp-dev.cnn.com",
++    "zemanta.com"
++};
++static const size_t kOfcBlockSuffixLen = sizeof(kOfcBlockSuffix) / sizeof(kOfcBlockSuffix[0]);
++
++static bool OfcBinarySearch(const char* const* arr, size_t n, const char* key) {
++    size_t lo = 0, hi = n;
++    while (lo < hi) {
++        size_t mid = lo + ((hi - lo) >> 1);
++        int cmp = strcmp(arr[mid], key);
++        if (cmp == 0) return true;
++        if (cmp < 0) lo = mid + 1;
++        else hi = mid;
++    }
++    return false;
++}
++
++static bool OfcMatchSuffixList(const char* const* arr, size_t n, const char* host) {
++    const char* p = host;
++    while (p && *p) {
++        if (OfcBinarySearch(arr, n, p)) return true;
++        const char* dot = strchr(p, '.');
++        if (!dot) break;
++        p = dot + 1;
++    }
++    return false;
++}
++
++static bool OfcHostBlocked(const char* host) {
++    if (!host || !*host) return false;
++    if (OfcBinarySearch(kOfcAllowExact, kOfcAllowExactLen, host)) return false;
++    const char* p = host;
++    while (p && *p) {
++        if (OfcBinarySearch(kOfcBlockSuffix, kOfcBlockSuffixLen, p)) return true;
++        if (OfcBinarySearch(kOfcAllowSuffix, kOfcAllowSuffixLen, p)) return false;
++        const char* dot = strchr(p, '.');
++        if (!dot) break;
++        p = dot + 1;
++    }
++    return false;
++}
++
++static bool OfcAsciiEndsWith(const nsACString& s, const char* suffix) {
++    size_t slen = strlen(suffix);
++    if (s.Length() < slen) return false;
++    return memcmp(s.BeginReading() + (s.Length() - slen), suffix, slen) == 0;
++}
++
++static bool OfcAsciiStartsWith(const nsACString& s, const char* prefix) {
++    size_t plen = strlen(prefix);
++    if (s.Length() < plen) return false;
++    return memcmp(s.BeginReading(), prefix, plen) == 0;
++}
++
++static bool OfcIsPathTracker(const char* path, size_t len) {
++    static const char* const kTokens[] = {
++        "/ads", "/pixel", "/beacon", "/telemetry", "/collect", "/metrics"
++    };
++    for (size_t i = 0; i < len; ++i) {
++        if (path[i] != '/') continue;
++        for (size_t t = 0; t < sizeof(kTokens) / sizeof(kTokens[0]); ++t) {
++            size_t tlen = strlen(kTokens[t]);
++            if (i + tlen <= len && nsCRT::strncasecmp(path + i, kTokens[t], tlen) == 0) {
++                if (i + tlen == len) return true;
++                char next = path[i + tlen];
++                if (next == '/' || next == '.') return true;
++            }
++        }
++    }
++    return false;
++}
++
++static bool OfcMatchYtThumb(const char* rawPath, size_t rawLen, char outId[12]) {
++    // Matches /^\/vi(?:_webp)?\/([A-Za-z0-9_-]{11})\/(maxresdefault|sddefault|hq720|hqdefault)(?:_custom_\d+)?\.(?:jpg|webp)/i
++    size_t pos = 0;
++    if (rawLen >= 9 && nsCRT::strncasecmp(rawPath, "/vi_webp/", 9) == 0) {
++        pos = 9;
++    } else if (rawLen >= 4 && nsCRT::strncasecmp(rawPath, "/vi/", 4) == 0) {
++        pos = 4;
++    } else {
++        return false;
++    }
++    if (pos + 12 > rawLen || rawPath[pos + 11] != '/') return false;
++    for (size_t i = 0; i < 11; ++i) {
++        char c = rawPath[pos + i];
++        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
++                  (c >= '0' && c <= '9') || c == '_' || c == '-';
++        if (!ok) return false;
++        outId[i] = c;
++    }
++    outId[11] = '\0';
++    pos += 12;
++    const char* rest = rawPath + pos;
++    size_t rlen = rawLen - pos;
++    static const char* const kNames[] = {
++        "maxresdefault", "sddefault", "hq720", "hqdefault"
++    };
++    size_t nlen = 0;
++    for (size_t k = 0; k < 4; ++k) {
++        size_t kl = strlen(kNames[k]);
++        if (rlen > kl && nsCRT::strncasecmp(rest, kNames[k], kl) == 0) {
++            nlen = kl;
++            break;
++        }
++    }
++    if (nlen == 0) return false;
++    rest += nlen;
++    rlen -= nlen;
++    if (rlen >= 9 && nsCRT::strncasecmp(rest, "_custom_", 8) == 0) {
++        rest += 8;
++        rlen -= 8;
++        size_t digits = 0;
++        while (digits < rlen && rest[digits] >= '0' && rest[digits] <= '9') digits++;
++        if (digits == 0) return false;
++        rest += digits;
++        rlen -= digits;
++    }
++    if ((rlen >= 4 && nsCRT::strncasecmp(rest, ".jpg", 4) == 0) ||
++        (rlen >= 5 && nsCRT::strncasecmp(rest, ".webp", 5) == 0)) {
++        return true;
++    }
++    return false;
++}
++
++static bool OfcRewriteCnnImg(const nsACString& fullPath, nsACString& outNewSpec) {
++    if (FindInReadable(NS_LITERAL_CSTRING("ofc_ds=1"), fullPath)) return false;
++    const char* s = fullPath.BeginReading();
++    size_t n = fullPath.Length();
++    size_t wKey = n, wValStart = 0, wValEnd = 0;
++    int wVal = 0;
++    for (size_t i = 0; i + 3 < n; ++i) {
++        if ((s[i] == '?' || s[i] == '&') && (s[i + 1] == 'w' || s[i + 1] == 'W') && s[i + 2] == '=') {
++            size_t j = i + 3;
++            int v = 0;
++            while (j < n && s[j] >= '0' && s[j] <= '9') {
++                if (v < 100000) v = v * 10 + (s[j] - '0');
++                j++;
++            }
++            if (j > i + 3) {
++                wKey = i + 3;
++                wValStart = i + 3;
++                wValEnd = j;
++                wVal = v;
++                break;
++            }
++        }
++    }
++    if (wKey == n || wVal <= 640) return false;
++    nsAutoCString np;
++    np.Append(s, wValStart);
++    np.AppendLiteral("640");
++    np.Append(s + wValEnd, n - wValEnd);
++    // Optional q= rewrite -> 70
++    const char* ns = np.BeginReading();
++    size_t nn = np.Length();
++    for (size_t i = 0; i + 3 < nn; ++i) {
++        if ((ns[i] == '?' || ns[i] == '&') && (ns[i + 1] == 'q' || ns[i + 1] == 'Q') && ns[i + 2] == '=') {
++            size_t j = i + 3;
++            while (j < nn && ns[j] >= '0' && ns[j] <= '9') j++;
++            if (j > i + 3) {
++                nsAutoCString qp;
++                qp.Append(ns, i + 3);
++                qp.AppendLiteral("70");
++                qp.Append(ns + j, nn - j);
++                np = qp;
++                break;
++            }
++        }
++    }
++    if (np.FindChar('?') >= 0) np.AppendLiteral("&ofc_ds=1");
++    else np.AppendLiteral("?ofc_ds=1");
++    outNewSpec.AssignLiteral("https://media.cnn.com");
++    outNewSpec.Append(np);
++    return true;
++}
++
++class OfcShieldStatsObserver final : public nsIObserver {
++public:
++    NS_DECL_ISUPPORTS
++    NS_IMETHOD Observe(nsISupports* aSubject, const char* aTopic, const char16_t* aData) override {
++        if (!aSubject || !aTopic || strcmp(aTopic, "ofc-net-read-shield-stats") != 0) {
++            return NS_OK;
++        }
++        nsCOMPtr<nsISupportsCString> out = do_QueryInterface(aSubject);
++        if (!out) return NS_OK;
++        nsPrintfCString json(
++            "{\"allowed\":%u,\"blocked\":%u,\"googlevideoAllowed\":%u,"
++            "\"googlevideoBlockedAd\":%u,\"anWebpBlocked\":%u,"
++            "\"ytThumbDownscaled\":%u,\"cnnImgDownscaled\":%u}",
++            (unsigned)gOfcShieldAllowed,
++            (unsigned)gOfcShieldBlocked,
++            (unsigned)gOfcShieldGvAllowed,
++            (unsigned)gOfcShieldGvBlockedAd,
++            (unsigned)gOfcShieldAnWebpBlocked,
++            (unsigned)gOfcShieldYtThumbDownscaled,
++            (unsigned)gOfcShieldCnnImgDownscaled);
++        out->SetData(json);
++        return NS_OK;
++    }
++private:
++    ~OfcShieldStatsObserver() {}
++};
++NS_IMPL_ISUPPORTS(OfcShieldStatsObserver, nsIObserver)
++
++static void OfcEnsureShieldStatsObserver() {
++    if (gOfcShieldStatsRegistered || !NS_IsMainThread()) return;
++    nsCOMPtr<nsIObserverService> os = mozilla::services::GetObserverService();
++    if (!os) return;
++    RefPtr<OfcShieldStatsObserver> obs = new OfcShieldStatsObserver();
++    if (NS_SUCCEEDED(os->AddObserver(obs, "ofc-net-read-shield-stats", false))) {
++        gOfcShieldStatsRegistered = true;
++    }
++}
++
+ // True if the local cache should be bypassed when processing a request.
+ #define BYPASS_LOCAL_CACHE(loadFlags) \
+         (loadFlags & (nsIRequest::LOAD_BYPASS_CACHE | \
+@@ -5797,6 +6237,136 @@
+     // mCustomAuthHeader is set in AsyncOpen if we find Authorization header
+     mAuthProvider->AddAuthorizationHeaders(mCustomAuthHeader);
+ 
++    // OFC-Net W23: Native C++ Pre-Connect Shield & Thumbnail Downscaler (zero XPConnect crossing).
++    OfcEnsureShieldStatsObserver();
++    if (Preferences::GetBool("ofc.net.shield.enabled", true) &&
++        (scheme.EqualsLiteral("http") || scheme.EqualsLiteral("https")) &&
++        !(mLoadFlags & nsIChannel::LOAD_DOCUMENT_URI)) {
++        bool isDocLoad = false;
++        if (mLoadInfo && mLoadInfo->GetExternalContentPolicyType() == nsIContentPolicy::TYPE_DOCUMENT) {
++            isDocLoad = true;
++        }
++        nsAutoCString lhost(host);
++        ToLowerCase(lhost);
++        while (!lhost.IsEmpty() && lhost.Last() == '.') {
++            lhost.Truncate(lhost.Length() - 1);
++        }
++        if (!isDocLoad && !lhost.IsEmpty() &&
++            !lhost.EqualsLiteral("127.0.0.1") &&
++            !lhost.EqualsLiteral("localhost") &&
++            !lhost.EqualsLiteral("::1") &&
++            !lhost.EqualsLiteral("[::1]")) {
++            nsAutoCString fullPath;
++            mURI->GetPath(fullPath);
++            nsAutoCString rawPath(fullPath);
++            int32_t qPos = rawPath.FindChar('?');
++            int32_t hPos = rawPath.FindChar('#');
++            int32_t cutPos = rawPath.Length();
++            if (qPos >= 0 && qPos < cutPos) cutPos = qPos;
++            if (hPos >= 0 && hPos < cutPos) cutPos = hPos;
++            rawPath.Truncate(cutPos);
++            nsAutoCString lowerRawPath(rawPath);
++            ToLowerCase(lowerRawPath);
++            nsAutoCString lowerFullPath(fullPath);
++            ToLowerCase(lowerFullPath);
++
++            // Resolve page host/path from referrer (only used for CNN 3p/video rules; NEVER for googlevideo preview drop!).
++            nsAutoCString pageHost;
++            nsAutoCString pagePath;
++            if (mReferrer) {
++                mReferrer->GetAsciiHost(pageHost);
++                ToLowerCase(pageHost);
++                while (!pageHost.IsEmpty() && pageHost.Last() == '.') {
++                    pageHost.Truncate(pageHost.Length() - 1);
++                }
++                mReferrer->GetPath(pagePath);
++                int32_t pq = pagePath.FindChar('?');
++                int32_t ph = pagePath.FindChar('#');
++                int32_t pc = pagePath.Length();
++                if (pq >= 0 && pq < pc) pc = pq;
++                if (ph >= 0 && ph < pc) pc = ph;
++                pagePath.Truncate(pc);
++                ToLowerCase(pagePath);
++            }
++            bool isCnnPage = pageHost.EqualsLiteral("cnn.com") || OfcAsciiEndsWith(pageHost, ".cnn.com");
++            bool isCnnVideoPage = isCnnPage && OfcAsciiStartsWith(pagePath, "/videos/");
++
++            bool ofcBlocked = false;
++            bool ofcRedirected = false;
++            if (lhost.EqualsLiteral("i.ytimg.com") && OfcAsciiStartsWith(lowerRawPath, "/an_webp/")) {
++                __sync_fetch_and_add(&gOfcShieldAnWebpBlocked, 1u);
++                ofcBlocked = true;
++            } else if ((lhost.EqualsLiteral("googlevideo.com") || OfcAsciiEndsWith(lhost, ".googlevideo.com")) &&
++                       OfcAsciiStartsWith(lowerRawPath, "/videoplayback")) {
++                // W23: Drop ONLY ad markers (oad=/adformat=). Do NOT drop ctier=l (causes ~1:02 MSE stall!).
++                if (FindInReadable(NS_LITERAL_CSTRING("oad="), lowerFullPath) ||
++                    FindInReadable(NS_LITERAL_CSTRING("adformat="), lowerFullPath)) {
++                    __sync_fetch_and_add(&gOfcShieldGvBlockedAd, 1u);
++                    ofcBlocked = true;
++                } else {
++                    __sync_fetch_and_add(&gOfcShieldGvAllowed, 1u);
++                }
++            } else if (lhost.EqualsLiteral("i.ytimg.com")) {
++                char vidId[12];
++                if (OfcMatchYtThumb(rawPath.BeginReading(), rawPath.Length(), vidId)) {
++                    nsAutoCString newSpec("https://i.ytimg.com/vi/");
++                    newSpec.Append(vidId);
++                    newSpec.AppendLiteral("/mqdefault.jpg");
++                    nsCOMPtr<nsIURI> newURI;
++                    if (NS_SUCCEEDED(NS_NewURI(getter_AddRefs(newURI), newSpec)) && newURI) {
++                        if (NS_SUCCEEDED(RedirectTo(newURI))) {
++                            __sync_fetch_and_add(&gOfcShieldYtThumbDownscaled, 1u);
++                            ofcRedirected = true;
++                        }
++                    }
++                }
++            } else if (lhost.EqualsLiteral("media.cnn.com")) {
++                nsAutoCString newSpec;
++                if (OfcRewriteCnnImg(fullPath, newSpec)) {
++                    nsCOMPtr<nsIURI> newURI;
++                    if (NS_SUCCEEDED(NS_NewURI(getter_AddRefs(newURI), newSpec)) && newURI) {
++                        if (NS_SUCCEEDED(RedirectTo(newURI))) {
++                            __sync_fetch_and_add(&gOfcShieldCnnImgDownscaled, 1u);
++                            ofcRedirected = true;
++                        }
++                    }
++                }
++            }
++
++            if (!ofcBlocked && !ofcRedirected) {
++                if (lhost.EqualsLiteral("registry.api.cnn.io") && isCnnVideoPage) {
++                    ofcBlocked = false;
++                } else if (lhost.EqualsLiteral("us.cnn.com") && OfcAsciiStartsWith(lowerRawPath, "/wbdott/")) {
++                    ofcBlocked = true;
++                } else if (isCnnPage &&
++                           (lhost.EqualsLiteral("js.stripe.com") ||
++                            lhost.EqualsLiteral("m.stripe.network") ||
++                            (lhost.EqualsLiteral("accounts.google.com") && OfcAsciiStartsWith(lowerRawPath, "/gsi/")))) {
++                    ofcBlocked = true;
++                } else if (OfcHostBlocked(lhost.get())) {
++                    ofcBlocked = true;
++                } else if (!OfcBinarySearch(kOfcAllowExact, kOfcAllowExactLen, lhost.get()) &&
++                           !OfcMatchSuffixList(kOfcAllowSuffix, kOfcAllowSuffixLen, lhost.get()) &&
++                           !rawPath.IsEmpty() &&
++                           !FindInReadable(NS_LITERAL_CSTRING("/videoplayback"), rawPath) &&
++                           !FindInReadable(NS_LITERAL_CSTRING("/youtubei/"), rawPath) &&
++                           OfcIsPathTracker(rawPath.BeginReading(), rawPath.Length())) {
++                    ofcBlocked = true;
++                }
++            }
++
++            if (ofcRedirected) {
++                return BeginConnectContinue();
++            }
++            if (ofcBlocked) {
++                __sync_fetch_and_add(&gOfcShieldBlocked, 1u);
++                Cancel(NS_BINDING_ABORTED);
++                return mStatus;
++            }
++            __sync_fetch_and_add(&gOfcShieldAllowed, 1u);
++        }
++    }
++
+     // notify "http-on-modify-request" observers
+     CallOnModifyRequestObservers();
+ 

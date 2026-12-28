@@ -1,0 +1,62 @@
+--- a/js/src/vm/HelperThreads.cpp
++++ b/js/src/vm/HelperThreads.cpp
+@@ -77,8 +77,10 @@
+     // Note that cpuCount here is the number of logical processors and threadCount
+     // calculated here just adds some extra capacity on top. Use threadCount
+     // with care as it may end up deadlocking.
+-    static const uint32_t EXCESS_THREADS = 4;
+-    return cpuCount + EXCESS_THREADS;
++    // OFC-Net Wave 14: Avoid 2x helper-thread oversubscription on <=4-core
++    // hosts (4+4=8 threads competing with th[0]/FFmpeg/DecodePool on PPC970MP).
++    const uint32_t excessThreads = (cpuCount <= 4) ? 1 : 4;
++    return cpuCount + excessThreads;
+ }
+ 
+ void
+@@ -921,6 +923,10 @@
+ {
+     if (IsHelperThreadSimulatingOOM(js::oom::THREAD_TYPE_ION))
+         return 1;
++    // OFC-Net Wave 14: Cap background Ion compiles at 2 on <=4-core hosts to
++    // keep th[0]/FFmpeg responsive and reduce Card A thermal spikes.
++    if (cpuCount <= 4 && threadCount > 2)
++        return 2;
+     return threadCount;
+ }
+ 
+@@ -943,8 +949,9 @@
+     // Severe regression with more than one thread, up to 20% slower
+     return 1;
+ #else
+-    // Use the number of logical processors in a system.
+-    return cpuCount;
++    // OFC-Net Wave 14: Leave 1 core free for th[0] on <=4-core hosts.
++    // Preserves the JS_CODEGEN_PPC_OSX cap of 1 above.
++    return (cpuCount <= 4 && cpuCount > 1) ? cpuCount - 1 : cpuCount;
+ #endif
+ }
+ 
+--- a/modules/libpref/init/all.js
++++ b/modules/libpref/init/all.js
+@@ -1269,7 +1269,8 @@
+ pref("javascript.options.mem.max", -1);
+ pref("javascript.options.mem.gc_per_zone", true);
+ pref("javascript.options.mem.gc_incremental", true);
+-pref("javascript.options.mem.gc_incremental_slice_ms", 20);
++// OFC-Net Wave 14: Keep incremental GC slices within frame budget (20->10 ms).
++pref("javascript.options.mem.gc_incremental_slice_ms", 10);
+ pref("javascript.options.mem.gc_generational", true);
+ pref("javascript.options.mem.gc_compacting", true);
+ pref("javascript.options.mem.log", false);
+--- a/dom/media/platforms/ffmpeg/FFmpegVideoDecoder.cpp
++++ b/dom/media/platforms/ffmpeg/FFmpegVideoDecoder.cpp
+@@ -140,6 +140,9 @@
+     decode_threads = 8;
+   } else if (mInfo.mDisplay.width >= 1024) {
+     decode_threads = 4;
++  } else if (mInfo.mDisplay.width >= 480) {
++    // OFC-Net Wave 14: Use up to 3 decode threads for 480p/SD on 4-core hosts.
++    decode_threads = 3;
+   } else if (mInfo.mDisplay.width >= 320) {
+     decode_threads = 2;
+   }

@@ -1,0 +1,177 @@
+--- /root/ofc_net_build_src/platform/js/src/vm/Scope.h.w17bak	2026-12-23 01:13:23.369425214 -0800
++++ /root/ofc_net_build_src/platform/js/src/vm/Scope.h	2026-12-23 01:13:23.369425214 -0800
+@@ -242,6 +242,15 @@
+ //
+ // The base class of all Scopes.
+ //
++static inline uint64_t
++ScopeNameBloomMask(const JSAtom* name)
++{
++    uintptr_t h = reinterpret_cast<uintptr_t>(name);
++    uint64_t b1 = uint64_t(1) << (((h >> 4) ^ (h >> 13)) & 63);
++    uint64_t b2 = uint64_t(1) << (((h >> 7) ^ (h >> 19)) & 63);
++    return b1 | b2;
++}
++
+ class Scope : public js::gc::TenuredCell
+ {
+     friend class GCMarker;
+@@ -403,6 +412,8 @@
+ 
+         // The array of tagged JSAtom* names, allocated beyond the end of the
+         // struct.
++        uint64_t bindingBloom = ~uint64_t(0);
++
+         TrailingNamesArray trailingNames;
+ 
+         explicit Data(size_t nameCount) : trailingNames(nameCount) {}
+@@ -444,6 +455,11 @@
+         return data().nextFrameSlot;
+     }
+ 
++    bool mayContainBinding(JSAtom* name) const {
++        uint64_t mask = ScopeNameBloomMask(name);
++        return (data().bindingBloom & mask) == mask;
++    }
++
+     // Returns an empty shape for extensible global and non-syntactic lexical
+     // scopes.
+     static Shape* getEmptyExtensibleEnvironmentShape(ExclusiveContext* cx);
+@@ -523,6 +539,8 @@
+ 
+         // The array of tagged JSAtom* names, allocated beyond the end of the
+         // struct.
++        uint64_t bindingBloom = ~uint64_t(0);
++
+         TrailingNamesArray trailingNames;
+ 
+         explicit Data(size_t nameCount) : trailingNames(nameCount) {}
+@@ -579,6 +597,11 @@
+         return data().nonPositionalFormalStart;
+     }
+ 
++    bool mayContainBinding(JSAtom* name) const {
++        uint64_t mask = ScopeNameBloomMask(name);
++        return (data().bindingBloom & mask) == mask;
++    }
++
+     static bool isSpecialName(ExclusiveContext* cx, JSAtom* name);
+ 
+     static Shape* getEmptyEnvironmentShape(ExclusiveContext* cx, bool hasParameterExprs);
+@@ -623,6 +646,8 @@
+ 
+         // The array of tagged JSAtom* names, allocated beyond the end of the
+         // struct.
++        uint64_t bindingBloom = ~uint64_t(0);
++
+         TrailingNamesArray trailingNames;
+ 
+         explicit Data(size_t nameCount) : trailingNames(nameCount) {}
+@@ -663,6 +688,11 @@
+         return data().nextFrameSlot;
+     }
+ 
++    bool mayContainBinding(JSAtom* name) const {
++        uint64_t mask = ScopeNameBloomMask(name);
++        return (data().bindingBloom & mask) == mask;
++    }
++
+     static Shape* getEmptyEnvironmentShape(ExclusiveContext* cx);
+ };
+ 
+@@ -715,6 +745,8 @@
+ 
+         // The array of tagged JSAtom* names, allocated beyond the end of the
+         // struct.
++        uint64_t bindingBloom = ~uint64_t(0);
++
+         TrailingNamesArray trailingNames;
+ 
+         explicit Data(size_t nameCount) : trailingNames(nameCount) {}
+@@ -818,6 +850,8 @@
+ 
+         // The array of tagged JSAtom* names, allocated beyond the end of the
+         // struct.
++        uint64_t bindingBloom = ~uint64_t(0);
++
+         TrailingNamesArray trailingNames;
+ 
+         explicit Data(size_t nameCount) : trailingNames(nameCount) {}
+@@ -922,6 +956,8 @@
+ 
+         // The array of tagged JSAtom* names, allocated beyond the end of the
+         // struct.
++        uint64_t bindingBloom = ~uint64_t(0);
++
+         TrailingNamesArray trailingNames;
+ 
+         explicit Data(size_t nameCount) : trailingNames(nameCount) {}
+@@ -958,6 +994,11 @@
+         return data().module;
+     }
+ 
++    bool mayContainBinding(JSAtom* name) const {
++        uint64_t mask = ScopeNameBloomMask(name);
++        return (data().bindingBloom & mask) == mask;
++    }
++
+     JSScript* script() const;
+ 
+     static Shape* getEmptyEnvironmentShape(ExclusiveContext* cx);
+--- /root/ofc_net_build_src/platform/js/src/vm/Scope.cpp.w17bak	2026-12-23 01:13:23.373425212 -0800
++++ /root/ofc_net_build_src/platform/js/src/vm/Scope.cpp	2026-12-23 01:13:23.373425212 -0800
+@@ -173,6 +173,14 @@
+         bi++;
+     data->nextFrameSlot = bi.canHaveFrameSlots() ? bi.nextFrameSlot() : LOCALNO_LIMIT;
+ 
++    // OFC-Net W17: populate negative-only 64-bit binding Bloom filter.
++    uint64_t bloom = 0;
++    for (BindingIter bloomBi(freshBi); bloomBi; bloomBi++) {
++        if (JSAtom* atom = bloomBi.name())
++            bloom |= ScopeNameBloomMask(atom);
++    }
++    data->bindingBloom = bloom;
++
+     // Make a new environment shape if any environment slots were used.
+     if (bi.nextEnvironmentSlot() == JSSLOT_FREE(cls)) {
+         envShape.set(nullptr);
+--- /root/ofc_net_build_src/platform/js/src/frontend/EmitterScope.cpp.w17bak	2026-12-23 01:13:23.373425212 -0800
++++ /root/ofc_net_build_src/platform/js/src/frontend/EmitterScope.cpp	2026-12-23 01:13:23.373425212 -0800
+@@ -201,6 +201,10 @@
+                 if (MOZ_UNLIKELY(script->funHasExtensibleScope()))
+                     return NameLocation::Dynamic();
+ 
++                // OFC-Net W17: negative-only Bloom fast-path (hit falls through to exact BindingIter).
++                if (!si.scope()->as<FunctionScope>().mayContainBinding(name))
++                    break;
++
+                 for (BindingIter bi(si.scope()); bi; bi++) {
+                     if (MOZ_LIKELY(bi.name() != name))
+                         continue;
+@@ -231,6 +235,15 @@
+           case ScopeKind::SimpleCatch:
+           case ScopeKind::Catch:
+             if (hasEnv) {
++                // OFC-Net W17: negative-only Bloom fast-path.
++                if (si.scope()->is<LexicalScope>()) {
++                    if (!si.scope()->as<LexicalScope>().mayContainBinding(name))
++                        break;
++                } else if (si.scope()->is<VarScope>()) {
++                    if (!si.scope()->as<VarScope>().mayContainBinding(name))
++                        break;
++                }
++
+                 for (BindingIter bi(si.scope()); bi; bi++) {
+                     if (MOZ_LIKELY(bi.name() != name))
+                         continue;
+@@ -247,6 +260,10 @@
+ 
+           case ScopeKind::Module:
+             if (hasEnv) {
++                // OFC-Net W17: negative-only Bloom fast-path.
++                if (!si.scope()->as<ModuleScope>().mayContainBinding(name))
++                    break;
++
+                 for (BindingIter bi(si.scope()); bi; bi++) {
+                     if (MOZ_LIKELY(bi.name() != name))
+                         continue;

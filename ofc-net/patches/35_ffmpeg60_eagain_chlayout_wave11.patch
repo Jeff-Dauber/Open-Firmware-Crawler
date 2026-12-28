@@ -1,0 +1,260 @@
+diff --git a/dom/media/platforms/ffmpeg/FFmpegAudioDecoder.cpp b/dom/media/platforms/ffmpeg/FFmpegAudioDecoder.cpp
+index 0000000..0000000 100644
+--- a/dom/media/platforms/ffmpeg/FFmpegAudioDecoder.cpp
++++ b/dom/media/platforms/ffmpeg/FFmpegAudioDecoder.cpp
+@@ -132,6 +132,8 @@
+ 
+   packet->data = const_cast<uint8_t*>(aSample->Data());
+   packet->size = aSample->Size();
++  packet->pts = aSample->mTime;
++  packet->dts = aSample->mTimecode;
+ 
+   if (!PrepareFrame()) {
+     return MediaResult(
+@@ -142,6 +144,7 @@
+   int64_t samplePosition = aSample->mOffset;
+   media::TimeUnit pts = media::TimeUnit::FromMicroseconds(aSample->mTime);
+ 
++  int eagainStallCount = 0;
+   while (packet->size > 0) {
+     int decoded = false;
+     int bytesConsumed = -1;
+@@ -160,6 +163,7 @@
+     switch (ret) {
+       case AVRESULT_OK:
+         bytesConsumed = packet->size;
++        eagainStallCount = 0;
+         break;
+       case AVERROR(EAGAIN):
+         break;
+@@ -170,25 +174,28 @@
+       default:
+         NS_WARNING("FFmpeg audio decoder error.");
+         return MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
+-                           RESULT_DETAIL("FFmpeg audio error"));
+-    }
+-
+-    ret = mLib->avcodec_receive_frame(mCodecContext, mFrame);
+-    switch (ret) {
+-      case AVRESULT_OK:
+-        decoded = true;
++                           RESULT_DETAIL("FFmpeg audio error:%d", ret));
++    }
++
++    // Drain all queued output frames before retrying send_packet.
++    bool receivedAny = false;
++    while (true) {
++      ret = mLib->avcodec_receive_frame(mCodecContext, mFrame);
++      if (ret == AVERROR(EAGAIN)) {
+         break;
+-      case AVERROR(EAGAIN):
+-        break;
+-      case AVERROR_EOF: {
++      }
++      if (ret == AVERROR_EOF) {
+         FFMPEG_LOG("End of stream.");
+         return MediaResult(NS_ERROR_DOM_MEDIA_END_OF_STREAM,
+                            RESULT_DETAIL("End of stream"));
+       }
+-    }
+-#endif
+-
+-    if (decoded) {
++      if (ret < 0) {
++        FFMPEG_LOG("avcodec_receive_frame error: %d", ret);
++        return MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
++                           RESULT_DETAIL("FFmpeg audio recv error:%d", ret));
++      }
++      receivedAny = true;
++      decoded = true;
+       if (mFrame->format != AV_SAMPLE_FMT_FLT &&
+           mFrame->format != AV_SAMPLE_FMT_FLTP &&
+           mFrame->format != AV_SAMPLE_FMT_S16 &&
+@@ -200,7 +207,10 @@
+           RESULT_DETAIL(
+             "FFmpeg audio decoder outputs unsupported audio format"));
+       }
+-      uint32_t numChannels = ChannelCount(mCodecContext);
++      // Prefer frame channel count so frame 1 works even if codec context
++      // ch_layout.nb_channels is still 0.
++      int frameChannels = ChannelCount(mFrame);
++      uint32_t numChannels = frameChannels > 0 ? frameChannels : ChannelCount(mCodecContext);
+       AudioConfig::ChannelLayout layout(numChannels);
+       if (!layout.IsValid()) {
+         return MediaResult(
+@@ -208,7 +218,7 @@
+           RESULT_DETAIL("Unsupported channel layout:%u", numChannels));
+       }
+ 
+-      uint32_t samplingRate = mCodecContext->sample_rate;
++      uint32_t samplingRate = mFrame->sample_rate > 0 ? mFrame->sample_rate : mCodecContext->sample_rate;
+ 
+       AlignedAudioBuffer audio =
+         CopyAndPackAudio(mFrame, numChannels, mFrame->nb_samples);
+@@ -239,6 +249,67 @@
+           RESULT_DETAIL("Invalid count of accumulated audio samples"));
+       }
+     }
++    if (bytesConsumed == -1) {
++      if (!receivedAny && ++eagainStallCount >= 4) {
++        return MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
++                           RESULT_DETAIL("FFmpeg audio decoder stalled on EAGAIN"));
++      }
++    }
++#endif
++
++#if LIBAVCODEC_VERSION_MAJOR == 58
++    if (decoded) {
++      if (mFrame->format != AV_SAMPLE_FMT_FLT &&
++          mFrame->format != AV_SAMPLE_FMT_FLTP &&
++          mFrame->format != AV_SAMPLE_FMT_S16 &&
++          mFrame->format != AV_SAMPLE_FMT_S16P &&
++          mFrame->format != AV_SAMPLE_FMT_S32 &&
++          mFrame->format != AV_SAMPLE_FMT_S32P) {
++        return MediaResult(
++          NS_ERROR_DOM_MEDIA_DECODE_ERR,
++          RESULT_DETAIL(
++            "FFmpeg audio decoder outputs unsupported audio format"));
++      }
++      uint32_t numChannels = ChannelCount(mCodecContext);
++      AudioConfig::ChannelLayout layout(numChannels);
++      if (!layout.IsValid()) {
++        return MediaResult(
++          NS_ERROR_DOM_MEDIA_FATAL_ERR,
++          RESULT_DETAIL("Unsupported channel layout:%u", numChannels));
++      }
++
++      uint32_t samplingRate = mCodecContext->sample_rate;
++
++      AlignedAudioBuffer audio =
++        CopyAndPackAudio(mFrame, numChannels, mFrame->nb_samples);
++      if (!audio) {
++        return MediaResult(NS_ERROR_OUT_OF_MEMORY, __func__);
++      }
++
++      media::TimeUnit duration =
++        FramesToTimeUnit(mFrame->nb_samples, samplingRate);
++      if (!duration.IsValid()) {
++        return MediaResult(
++          NS_ERROR_DOM_MEDIA_OVERFLOW_ERR,
++          RESULT_DETAIL("Invalid sample duration"));
++      }
++
++      RefPtr<AudioData> data = new AudioData(samplePosition,
++                                             pts.ToMicroseconds(),
++                                             duration.ToMicroseconds(),
++                                             mFrame->nb_samples,
++                                             Move(audio),
++                                             numChannels,
++                                             samplingRate);
++      mCallback->Output(data);
++      pts += duration;
++      if (!pts.IsValid()) {
++        return MediaResult(
++          NS_ERROR_DOM_MEDIA_OVERFLOW_ERR,
++          RESULT_DETAIL("Invalid count of accumulated audio samples"));
++      }
++    }
++#endif
+     // The packet wasn't sent to ffmpeg, another attempt will happen next
+     // iteration.
+     if (bytesConsumed != -1) {
+diff --git a/dom/media/platforms/ffmpeg/FFmpegVideoDecoder.cpp b/dom/media/platforms/ffmpeg/FFmpegVideoDecoder.cpp
+index 0000000..0000000 100644
+--- a/dom/media/platforms/ffmpeg/FFmpegVideoDecoder.cpp
++++ b/dom/media/platforms/ffmpeg/FFmpegVideoDecoder.cpp
+@@ -236,45 +236,63 @@
+   packet->pos = aSample->mOffset;
+ 
+   packet->duration = aSample->mDuration;
+-  int res = mLib->avcodec_send_packet(mCodecContext, packet);
+-  if (res < 0) {
+-    // In theory, avcodec_send_packet could sent -EAGAIN should its internal
+-    // buffers be full. In practice this can't happen as we only feed one frame
+-    // at a time, and we immediately call avcodec_receive_frame right after.
+-    FFMPEG_LOG("avcodec_send_packet error: %d", res);
+-    return MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
+-                       RESULT_DETAIL("avcodec_send_packet error: %d", res));
+-  }
+-
+   if (aGotFrame) {
+     *aGotFrame = false;
+   }
+-  do {
+-    if (!PrepareFrame()) {
+-      NS_WARNING("FFmpeg h264 decoder failed to allocate frame.");
+-      return MediaResult(NS_ERROR_OUT_OF_MEMORY, __func__);
++  // OFC-Net WP-3L: Handle AVERROR(EAGAIN) from avcodec_send_packet by
++  // draining buffered output frames before retrying send_packet.
++  bool packetSent = false;
++  int eagainRetries = 0;
++  while (true) {
++    if (!packetSent) {
++      int res = mLib->avcodec_send_packet(mCodecContext, packet);
++      if (res == 0) {
++        packetSent = true;
++      } else if (res != AVERROR(EAGAIN)) {
++        FFMPEG_LOG("avcodec_send_packet error: %d", res);
++        return MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
++                           RESULT_DETAIL("avcodec_send_packet error: %d", res));
++      } else if (++eagainRetries > 4) {
++        return MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
++                           RESULT_DETAIL("avcodec_send_packet stalled on EAGAIN"));
++      }
+     }
+-    res = mLib->avcodec_receive_frame(mCodecContext, mFrame);
+-    if (res == int(AVERROR_EOF)) {
+-      return NS_ERROR_DOM_MEDIA_END_OF_STREAM;
+-    }
+-    if (res == AVERROR(EAGAIN)) {
++    bool drainedAny = false;
++    do {
++      if (!PrepareFrame()) {
++        NS_WARNING("FFmpeg h264 decoder failed to allocate frame.");
++        return MediaResult(NS_ERROR_OUT_OF_MEMORY, __func__);
++      }
++      int res = mLib->avcodec_receive_frame(mCodecContext, mFrame);
++      if (res == int(AVERROR_EOF)) {
++        return NS_ERROR_DOM_MEDIA_END_OF_STREAM;
++      }
++      if (res == AVERROR(EAGAIN)) {
++        break;
++      }
++      if (res < 0) {
++        FFMPEG_LOG("avcodec_receive_frame error: %d", res);
++        return MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
++                           RESULT_DETAIL("avcodec_receive_frame error: %d", res));
++      }
++      drainedAny = true;
++      MediaResult rv = CreateImage(mFrame->pkt_pos, GetFramePts(mFrame),
++                                   Duration(mFrame));
++      if (NS_FAILED(rv)) {
++        return rv;
++      }
++      if (aGotFrame) {
++        *aGotFrame = true;
++      }
++    } while (true);
++    if (packetSent) {
+       return NS_OK;
+     }
+-    if (res < 0) {
+-      FFMPEG_LOG("avcodec_receive_frame error: %d", res);
++    if (!drainedAny) {
+       return MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
+-                         RESULT_DETAIL("avcodec_receive_frame error: %d", res));
++                         RESULT_DETAIL("avcodec_send_packet EAGAIN with no output"));
+     }
+-    MediaResult rv = CreateImage(mFrame->pkt_pos, GetFramePts(mFrame),
+-                                 Duration(mFrame));
+-    if (NS_FAILED(rv)) {
+-      return rv;
+-    }
+-    if (aGotFrame) {
+-      *aGotFrame = true;
+-    }
+-  } while (true);
++  }
+ }
+ 
+ MediaResult

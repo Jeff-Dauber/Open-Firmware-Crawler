@@ -1,0 +1,377 @@
+--- /root/ofc_net_w22_orig/platform/dom/ipc/TabChild.h	2026-12-23 06:56:42.756131568 -0800
++++ platform/dom/ipc/TabChild.h	2026-12-23 06:57:18.668128948 -0800
+@@ -30,6 +30,10 @@
+ #include "mozilla/DOMEventTargetHelper.h"
+ #include "mozilla/EventDispatcher.h"
+ #include "mozilla/EventForwards.h"
++#include "mozilla/MouseEvents.h"
++#include "mozilla/TimeStamp.h"
++#include "mozilla/UniquePtr.h"
++#include "nsITimer.h"
+ #include "mozilla/layers/CompositorTypes.h"
+ #include "mozilla/layers/APZCCallbackHelper.h"
+ #include "nsIWebBrowserChrome3.h"
+@@ -768,6 +772,20 @@
+   // The most recently seen layer observer epoch in RecvSetDocShellIsActive.
+   uint64_t mLayerObserverEpoch;
+ 
++  // OFC-Net W22: Coalesce high-frequency IPDL eMouseMove events so hover
++  // hit-testing always evaluates the latest cursor location without backlog.
++  void FlushPendingMouseMove();
++  bool DispatchRealMouseEventInternal(const mozilla::WidgetMouseEvent& aEvent,
++                                      const ScrollableLayerGuid& aGuid,
++                                      const uint64_t& aInputBlockId);
++  static void MouseMoveFlushTimerCallback(nsITimer* aTimer, void* aClosure);
++  mozilla::UniquePtr<mozilla::WidgetMouseEvent> mPendingMouseMoveEvent;
++  ScrollableLayerGuid mPendingMouseMoveGuid;
++  uint64_t mPendingMouseMoveInputBlockId;
++  mozilla::TimeStamp mLastMouseMoveFlushTime;
++  nsCOMPtr<nsITimer> mMouseMoveFlushTimer;
++  bool mMouseMoveRunnablePending;
++
+ #if defined(XP_WIN) && defined(ACCESSIBILITY)
+   // The handle associated with the native window that contains this tab
+   uintptr_t mNativeWindowHandle;
+--- /root/ofc_net_w22_orig/platform/dom/ipc/TabChild.cpp	2026-12-23 06:56:42.764131567 -0800
++++ platform/dom/ipc/TabChild.cpp	2026-12-23 06:59:14.932122110 -0800
+@@ -377,6 +377,8 @@
+   , mDidLoadURLInit(false)
+   , mIsFreshProcess(false)
+   , mLayerObserverEpoch(0)
++  , mPendingMouseMoveInputBlockId(0)
++  , mMouseMoveRunnablePending(false)
+ #if defined(XP_WIN) && defined(ACCESSIBILITY)
+   , mNativeWindowHandle(0)
+ #endif
+@@ -1050,6 +1052,12 @@
+ void
+ TabChild::DestroyWindow()
+ {
++    if (mMouseMoveFlushTimer) {
++        mMouseMoveFlushTimer->Cancel();
++        mMouseMoveFlushTimer = nullptr;
++    }
++    mPendingMouseMoveEvent = nullptr;
++    mMouseMoveRunnablePending = false;
+     nsCOMPtr<nsIBaseWindow> baseWindow = do_QueryInterface(WebNavigation());
+     if (baseWindow)
+         baseWindow->Destroy();
+@@ -1547,12 +1555,68 @@
+   return true;
+ }
+ 
++/* static */ void
++TabChild::MouseMoveFlushTimerCallback(nsITimer* aTimer, void* aClosure)
++{
++  TabChild* self = static_cast<TabChild*>(aClosure);
++  if (self) {
++    self->FlushPendingMouseMove();
++  }
++}
++
++void
++TabChild::FlushPendingMouseMove()
++{
++  mMouseMoveRunnablePending = false;
++  if (mMouseMoveFlushTimer) {
++    mMouseMoveFlushTimer->Cancel();
++  }
++  if (!mPendingMouseMoveEvent || mDestroyed || !mIPCOpen || !mPuppetWidget) {
++    mPendingMouseMoveEvent = nullptr;
++    return;
++  }
++  UniquePtr<WidgetMouseEvent> ev = Move(mPendingMouseMoveEvent);
++  ScrollableLayerGuid guid = mPendingMouseMoveGuid;
++  uint64_t blockId = mPendingMouseMoveInputBlockId;
++  mLastMouseMoveFlushTime = TimeStamp::Now();
++  DispatchRealMouseEventInternal(*ev, guid, blockId);
++}
++
+ bool
+ TabChild::RecvRealMouseMoveEvent(const WidgetMouseEvent& aEvent,
+                                  const ScrollableLayerGuid& aGuid,
+                                  const uint64_t& aInputBlockId)
+ {
+-  return RecvRealMouseButtonEvent(aEvent, aGuid, aInputBlockId);
++  mPendingMouseMoveEvent = MakeUnique<WidgetMouseEvent>(aEvent);
++  mPendingMouseMoveGuid = aGuid;
++  mPendingMouseMoveInputBlockId = aInputBlockId;
++  TimeStamp now = TimeStamp::Now();
++  double elapsedMs = mLastMouseMoveFlushTime.IsNull()
++    ? 1000.0
++    : (now - mLastMouseMoveFlushTime).ToMilliseconds();
++  if (elapsedMs >= 12.0) {
++    if (mMouseMoveFlushTimer) {
++      mMouseMoveFlushTimer->Cancel();
++    }
++    if (!mMouseMoveRunnablePending) {
++      mMouseMoveRunnablePending = true;
++      NS_DispatchToCurrentThread(
++        NewRunnableMethod(this, &TabChild::FlushPendingMouseMove));
++    }
++  } else {
++    if (!mMouseMoveFlushTimer) {
++      mMouseMoveFlushTimer = do_CreateInstance("@mozilla.org/timer;1");
++    }
++    if (mMouseMoveFlushTimer && !mMouseMoveRunnablePending) {
++      uint32_t delayMs = (uint32_t)(12.0 - elapsedMs);
++      if (delayMs < 1) delayMs = 1;
++      if (delayMs > 12) delayMs = 12;
++      mMouseMoveFlushTimer->Cancel();
++      mMouseMoveFlushTimer->InitWithFuncCallback(
++        MouseMoveFlushTimerCallback, this, delayMs, nsITimer::TYPE_ONE_SHOT);
++    }
++  }
++  return true;
+ }
+ 
+ bool
+@@ -1560,7 +1624,7 @@
+                                   const ScrollableLayerGuid& aGuid,
+                                   const uint64_t& aInputBlockId)
+ {
+-  return RecvRealMouseButtonEvent(aEvent, aGuid, aInputBlockId);
++  return RecvRealMouseMoveEvent(aEvent, aGuid, aInputBlockId);
+ }
+ 
+ bool
+@@ -1568,6 +1632,17 @@
+                                    const ScrollableLayerGuid& aGuid,
+                                    const uint64_t& aInputBlockId)
+ {
++  if (mPendingMouseMoveEvent) {
++    FlushPendingMouseMove();
++  }
++  return DispatchRealMouseEventInternal(aEvent, aGuid, aInputBlockId);
++}
++
++bool
++TabChild::DispatchRealMouseEventInternal(const WidgetMouseEvent& aEvent,
++                                         const ScrollableLayerGuid& aGuid,
++                                         const uint64_t& aInputBlockId)
++{
+   // Mouse events like eMouseEnterIntoWidget, that are created in the parent
+   // process EventStateManager code, have an input block id which they get from
+   // the InputAPZContext in the parent process stack. However, they did not
+@@ -1600,6 +1675,9 @@
+                               const ScrollableLayerGuid& aGuid,
+                               const uint64_t& aInputBlockId)
+ {
++  if (mPendingMouseMoveEvent) {
++    FlushPendingMouseMove();
++  }
+   if (aInputBlockId && aEvent.mFlags.mHandledByAPZ) {
+     nsCOMPtr<nsIDocument> document(GetDocument());
+     APZCCallbackHelper::SendSetTargetAPZCNotification(
+@@ -1675,6 +1753,9 @@
+                             const uint32_t& aDragAction,
+                             const uint32_t& aDropEffect)
+ {
++  if (mPendingMouseMoveEvent) {
++    FlushPendingMouseMove();
++  }
+   WidgetDragEvent localEvent(aEvent);
+   localEvent.mWidget = mPuppetWidget;
+ 
+--- /root/ofc_net_w22_orig/platform/dom/base/nsDocument.h	2026-12-23 06:56:42.768131567 -0800
++++ platform/dom/base/nsDocument.h	2026-12-23 06:57:18.672128948 -0800
+@@ -1204,6 +1204,11 @@
+   // Hashtable of intersection observers
+   nsTHashtable<nsPtrHashKey<mozilla::dom::DOMIntersectionObserver>>
+     mIntersectionObservers;
++  // OFC-Net W22: Stationary IntersectionObserver throttle state
++  mozilla::TimeStamp mLastIOUpdateStamp;
++  nsPoint mLastIOScrollPos;
++  nsSize mLastIOViewportSize;
++  bool mHasLastIOState;
+ 
+   // Tracker for animations that are waiting to start.
+   // nullptr until GetOrCreatePendingAnimationTracker is called.
+--- /root/ofc_net_w22_orig/platform/dom/base/nsDocument.cpp	2026-12-23 06:56:42.772131566 -0800
++++ platform/dom/base/nsDocument.cpp	2026-12-23 06:59:14.932122110 -0800
+@@ -9,6 +9,7 @@
+ 
+ #include "nsDocument.h"
+ #include "nsIDocumentInlines.h"
++#include "nsIScrollableFrame.h"
+ #include "mozilla/AnimationComparator.h"
+ #include "mozilla/ArrayUtils.h"
+ #include "mozilla/AutoRestore.h"
+@@ -1291,6 +1292,9 @@
+   : nsIDocument()
+   , mLinksEnabled(true)
+   , mViewportType(Unknown)
++  , mLastIOScrollPos(0, 0)
++  , mLastIOViewportSize(0, 0)
++  , mHasLastIOState(false)
+ {
+   SetContentTypeInternal(nsDependentCString(aContentType));
+ 
+@@ -11952,6 +11956,27 @@
+     return;
+   }
+ 
++  // OFC-Net W22: Throttle stationary IntersectionObserver ticks (~5.5 Hz)
++  // when root scroll position and viewport size are unchanged; keep full
++  // 60 Hz during active scrolling or resize.
++  nsIPresShell* ioShell = GetShell();
++  nsIScrollableFrame* ioScrollFrame = ioShell ? ioShell->GetRootScrollFrameAsScrollable() : nullptr;
++  nsPresContext* ioPresCtx = ioShell ? ioShell->GetPresContext() : nullptr;
++  nsPoint curScroll = ioScrollFrame ? ioScrollFrame->GetScrollPosition() : nsPoint(0, 0);
++  nsSize curVp = ioPresCtx ? ioPresCtx->GetVisibleArea().Size() : nsSize(0, 0);
++  mozilla::TimeStamp nowIO = mozilla::TimeStamp::Now();
++  if (mHasLastIOState &&
++      curScroll == mLastIOScrollPos &&
++      curVp == mLastIOViewportSize &&
++      !mLastIOUpdateStamp.IsNull() &&
++      (nowIO - mLastIOUpdateStamp).ToMilliseconds() < 180.0) {
++    return;
++  }
++  mHasLastIOState = true;
++  mLastIOScrollPos = curScroll;
++  mLastIOViewportSize = curVp;
++  mLastIOUpdateStamp = nowIO;
++
+   DOMHighResTimeStamp time = 0;
+   if (nsPIDOMWindowInner* window = GetInnerWindow()) {
+     Performance* perf = window->GetPerformance();
+--- /root/ofc_net_w22_orig/platform/dom/base/ResponsiveImageSelector.cpp	2026-12-23 06:56:42.776131566 -0800
++++ platform/dom/base/ResponsiveImageSelector.cpp	2026-12-23 06:59:14.932122110 -0800
+@@ -8,6 +8,7 @@
+ #include "nsIDocument.h"
+ #include "nsContentUtils.h"
+ #include "nsPresContext.h"
++#include <algorithm>
+ 
+ #include "nsCSSParser.h"
+ #include "nsCSSProps.h"
+@@ -371,11 +372,10 @@
+     return oldBest != -1;
+   }
+ 
+-  double displayDensity = pctx->CSSPixelsToDevPixels(1.0f);
+-
+-  // Per spec, "In a UA-specific manner, choose one image source"
+-  // - For now, select the lowest density greater than displayDensity, otherwise
+-  //   the greatest density available
++  // OFC-Net W22: Clamp effective srcset density & width for 1280x800 (1x DPR)
++  // so oversized 2000w-3840w candidates are never fetched/decoded.
++  double displayDensity = std::min((double)pctx->CSSPixelsToDevPixels(1.0f), 1.0);
++  const double targetDensity = displayDensity * 0.62;
+ 
+   // If the list contains computed width candidates, compute the current
+   // effective image width.
+@@ -386,6 +386,9 @@
+         ComputeFinalWidthForCurrentViewport(&computedWidth);
+       MOZ_ASSERT(computeResult,
+                  "Computed candidates not allowed without sizes data");
++      if (computedWidth > 800.0) {
++        computedWidth = 800.0;
++      }
+       break;
+     }
+   }
+@@ -396,12 +399,9 @@
+     double candidateDensity = \
+       (computedWidth == -1) ? mCandidates[i].Density(this)
+                             : mCandidates[i].Density(computedWidth);
+-    // - If bestIndex is below display density, pick anything larger.
+-    // - Otherwise, prefer if less dense than bestDensity but still above
+-    //   displayDensity.
+     if (bestIndex == -1 ||
+-        (bestDensity < displayDensity && candidateDensity > bestDensity) ||
+-        (candidateDensity >= displayDensity && candidateDensity < bestDensity)) {
++        (bestDensity < targetDensity && candidateDensity > bestDensity) ||
++        (candidateDensity >= targetDensity && candidateDensity < bestDensity)) {
+       bestIndex = i;
+       bestDensity = candidateDensity;
+     }
+--- /root/ofc_net_w22_orig/platform/gfx/skia/skia/src/opts/SkBlitRow_opts.h	2026-12-23 06:56:42.784131565 -0800
++++ platform/gfx/skia/skia/src/opts/SkBlitRow_opts.h	2026-12-23 07:00:21.744120332 -0800
+@@ -7,6 +7,12 @@
+ 
+ #ifndef SkBlitRow_opts_DEFINED
+ #define SkBlitRow_opts_DEFINED
++#if defined(__PPC__) && defined(__VEC__) && defined(SK_CPU_BENDIAN)
++#include <altivec.h>
++#undef vector
++#undef pixel
++#undef bool
++#endif
+ 
+ #include "Sk4px.h"
+ #include "SkColorPriv.h"
+@@ -214,6 +220,73 @@
+         src += 4;
+         dst += 4;
+         len -= 4;
++    }
++#elif defined(__PPC__) && defined(__VEC__) && defined(SK_CPU_BENDIAN)
++    // OFC-Net W22: AltiVec fast path for big-endian Mac ARGB premul SrcOver.
++    // Cuts parent Compositor CPU (was #1 hotspot in portable::blit_row_s32a_opaque).
++    static_assert(SK_A32_SHIFT == 24, "Big-endian Mac ARGB expected");
++    while (len > 0 && ((uintptr_t)dst & 15u)) {
++        if (*src & 0xFF000000u) {
++            *dst = (*src >= 0xFF000000u) ? *src : SkPMSrcOver(*src, *dst);
++        }
++        src++;
++        dst++;
++        len--;
++    }
++    const __vector unsigned char kZero = {0};
++    const __vector unsigned short kZero16 = {0};
++    const __vector unsigned short k256 = {256, 256, 256, 256, 256, 256, 256, 256};
++    const __vector unsigned short kShift8 = {8, 8, 8, 8, 8, 8, 8, 8};
++    const __vector unsigned char kAlphaSplat = {
++        0, 0, 0, 0,  4, 4, 4, 4,  8, 8, 8, 8,  12, 12, 12, 12
++    };
++    while (len >= 4) {
++        uint32_t s0 = src[0], s1 = src[1], s2 = src[2], s3 = src[3];
++        if (((s0 | s1 | s2 | s3) & 0xFF000000u) == 0u) {
++            src += 4;
++            dst += 4;
++            len -= 4;
++            continue;
++        }
++        if ((s0 & s1 & s2 & s3) >= 0xFF000000u) {
++            dst[0] = s0;
++            dst[1] = s1;
++            dst[2] = s2;
++            dst[3] = s3;
++            src += 4;
++            dst += 4;
++            len -= 4;
++            continue;
++        }
++        const unsigned char* sptr = reinterpret_cast<const unsigned char*>(src);
++        __vector unsigned char sVec;
++        if (((uintptr_t)sptr & 15u) == 0u) {
++            sVec = vec_ld(0, sptr);
++        } else {
++            __vector unsigned char sLo = vec_ld(0, sptr);
++            __vector unsigned char sHi = vec_ld(15, sptr);
++            __vector unsigned char perm = vec_lvsl(0, sptr);
++            sVec = vec_perm(sLo, sHi, perm);
++        }
++        __vector unsigned char dVec = vec_ld(0, reinterpret_cast<const unsigned char*>(dst));
++        __vector unsigned char sA = vec_perm(sVec, sVec, kAlphaSplat);
++        __vector unsigned char aIsZero = (__vector unsigned char)vec_cmpeq(sA, kZero);
++        __vector unsigned char sClean = vec_andc(sVec, (__vector unsigned char)aIsZero);
++        // Exact inverse scale: invA = 256 - a (256 for a=0, 1 for a=255).
++        // For a=0, sClean=0 and (d*256)>>8 = d; for a=255, (d*1)>>8 = 0.
++        __vector unsigned short sAHi = (__vector unsigned short)vec_mergeh(kZero, sA);
++        __vector unsigned short sALo = (__vector unsigned short)vec_mergel(kZero, sA);
++        __vector unsigned short dHi = (__vector unsigned short)vec_mergeh(kZero, dVec);
++        __vector unsigned short dLo = (__vector unsigned short)vec_mergel(kZero, dVec);
++        __vector unsigned short invAHi = vec_sub(k256, sAHi);
++        __vector unsigned short invALo = vec_sub(k256, sALo);
++        __vector unsigned short scaledHi = vec_sr(vec_mladd(dHi, invAHi, kZero16), kShift8);
++        __vector unsigned short scaledLo = vec_sr(vec_mladd(dLo, invALo, kZero16), kShift8);
++        __vector unsigned char out = vec_adds(sClean, vec_pack(scaledHi, scaledLo));
++        vec_st(out, 0, reinterpret_cast<unsigned char*>(dst));
++        src += 4;
++        dst += 4;
++        len -= 4;
+     }
+ #endif
+ 

@@ -1,0 +1,142 @@
+--- a/platform/layout/style/CSSVariableValues.cpp
++++ b/platform/layout/style/CSSVariableValues.cpp
+@@ -60,7 +60,8 @@
+     // Fast path: inherited CSSVariableValues almost always share insertion order,
+     // avoiding expensive UTF-16 s_HashKey hashing on every comparison.
+     if (thisVar.mVariableName.Equals(sameIdxOther.mVariableName)) {
+-      if (!thisVar.mValue.Equals(sameIdxOther.mValue)) {
++      if (thisVar.mValue.Length() != sameIdxOther.mValue.Length() ||
++          !thisVar.mValue.Equals(sameIdxOther.mValue)) {
+         return false;
+       }
+       continue;
+@@ -84,6 +85,12 @@
+ {
+   if (aCapacity > mVariables.Capacity()) {
+     mVariables.SetCapacity(aCapacity);
++  }
++  // OFC-Net WP-4A: Also pre-size mVariableIDs hash table when empty to avoid
++  // repeated PLDHashTable::ChangeTable rehashes on large inherited sets.
++  if (mVariableIDs.Count() == 0 && aCapacity > 16) {
++    nsDataHashtable<nsStringHashKey, size_t> sized(static_cast<uint32_t>(aCapacity));
++    mVariableIDs.SwapElements(sized);
+   }
+ }
+ 
+--- a/platform/layout/style/CSSVariableResolver.cpp
++++ b/platform/layout/style/CSSVariableResolver.cpp
+@@ -25,8 +25,11 @@
+ public:
+   explicit EnumerateVariableReferencesData(CSSVariableResolver& aResolver)
+     : mResolver(aResolver)
+-    , mReferences(MakeUnique<bool[]>(aResolver.mVariables.Length()))
+-  {
++    , mSeenGen(MakeUnique<uint32_t[]>(aResolver.mVariables.Length()))
++    , mCurrentGen(1)
++    , mReferencesNonExistentVariable(false)
++  {
++    PodZero(mSeenGen.get(), aResolver.mVariables.Length());
+   }
+ 
+   /**
+@@ -35,7 +38,9 @@
+    */
+   void Reset()
+   {
+-    PodZero(mReferences.get(), mResolver.mVariables.Length());
++    // OFC-Net WP-4A: O(1) generation bump eliminates O(n^2) PodZero loop.
++    mCurrentGen++;
++    mFoundIDs.Clear();
+     mReferencesNonExistentVariable = false;
+   }
+ 
+@@ -43,7 +48,10 @@
+   {
+     size_t id;
+     if (mResolver.mVariableIDs.Get(aVariableName, &id)) {
+-      mReferences[id] = true;
++      if (mSeenGen[id] != mCurrentGen) {
++        mSeenGen[id] = mCurrentGen;
++        mFoundIDs.AppendElement(id);
++      }
+     } else {
+       mReferencesNonExistentVariable = true;
+     }
+@@ -51,22 +59,26 @@
+ 
+   bool HasReferenceToVariable(size_t aID) const
+   {
+-    return mReferences[aID];
++    return mSeenGen[aID] == mCurrentGen;
+   }
+ 
+   bool ReferencesNonExistentVariable() const
+   {
+    return mReferencesNonExistentVariable;
++  }
++
++  const nsTArray<size_t>& FoundIDs() const
++  {
++    return mFoundIDs;
+   }
+ 
+ private:
+   CSSVariableResolver& mResolver;
+ 
+-  // Array of booleans, where each index is a variable ID.  If an element is
+-  // true, it indicates that the variable we have called
+-  // EnumerateVariableReferences for has a reference to the variable with
+-  // that ID.
+-  const UniquePtr<bool[]> mReferences;
++  // Generation-stamped seen array avoids O(n^2) zeroing across variables.
++  const UniquePtr<uint32_t[]> mSeenGen;
++  uint32_t mCurrentGen;
++  AutoTArray<size_t, 8> mFoundIDs;
+ 
+   // Whether the variable we have called EnumerateVariableReferences for
+   // references a variable that does not exist in the resolver.
+@@ -124,7 +136,13 @@
+ void
+ CSSVariableResolver::ResolveVariable(size_t aID)
+ {
+-  if (mVariables[aID].mValue.IsEmpty() || mVariables[aID].mWasInherited) {
++  // OFC-Net WP-4A: Leaf variables with zero refs and known tokens avoid
++  // redundant CSS parser re-tokenization.
++  bool isLeafReady = mReferences[aID].IsEmpty() &&
++                     !mVariables[aID].mReferencesNonExistentVariable &&
++                     mVariables[aID].mFirstToken != eCSSTokenSerialization_Nothing &&
++                     mVariables[aID].mLastToken != eCSSTokenSerialization_Nothing;
++  if (mVariables[aID].mValue.IsEmpty() || mVariables[aID].mWasInherited || isLeafReady) {
+     // The variable is invalid or was inherited.   We can just copy the value
+     // and its first/last token information across.
+     mOutput->Put(mVariables[aID].mVariableName,
+@@ -177,6 +195,11 @@
+   if (inheritedCount > 0) {
+     mVariables.SetCapacity(inheritedCount + 16);
+     mOutput->Reserve(inheritedCount + 16);
++    if (mVariableIDs.Count() == 0) {
++      nsDataHashtable<nsStringHashKey, size_t> sized(
++        static_cast<uint32_t>(inheritedCount + 16));
++      mVariableIDs.SwapElements(sized);
++    }
+   }
+ 
+   aInherited->AddVariablesToResolver(this);
+@@ -194,12 +217,11 @@
+       if (mParser.EnumerateVariableReferences(mVariables[id].mValue,
+                                               RecordVariableReference,
+                                               &data)) {
+-        // Convert the boolean array of dependencies in |data| to a list
+-        // of dependencies.
+-        for (size_t i = 0; i < n; i++) {
+-          if (data.HasReferenceToVariable(i)) {
+-            mReferences[id].AppendElement(i);
+-          }
++        // OFC-Net WP-4A: Copy only actually referenced sparse IDs (O(deg),
++        // not O(n^2) full-table scan).
++        const nsTArray<size_t>& found = data.FoundIDs();
++        if (!found.IsEmpty()) {
++          mReferences[id].AppendElements(found);
+         }
+         // If a variable references itself, it is invalid.  (RemoveCycles
+         // does not check for cycles consisting of a single variable, so we

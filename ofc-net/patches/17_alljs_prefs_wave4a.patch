@@ -1,0 +1,51 @@
+--- a/modules/libpref/init/all.js
++++ b/modules/libpref/init/all.js
+@@ -80,8 +80,9 @@ pref("browser.cache.disk.smart_size.use_old_max", true);
+ // (priority) like html, css, fonts and js, and one for other data like images,
+ // video, etc.
+ // Note: 0 means no limit.
+-pref("browser.cache.disk.max_chunks_memory_usage", 10240);
+-pref("browser.cache.disk.max_priority_chunks_memory_usage", 10240);
++// OFC-Net PPC970MP Quad (5.0 GB RAM): 32 MB write-back buckets reduce disk thrash.
++pref("browser.cache.disk.max_chunks_memory_usage", 32768);
++pref("browser.cache.disk.max_priority_chunks_memory_usage", 32768);
+ 
+ pref("browser.cache.disk_cache_ssl",        true);
+ // 0 = once-per-session, 1 = each-time, 2 = never, 3 = when-appropriate/automatically
+@@ -755,14 +756,15 @@ pref("gfx.font_rendering.wordcache.charlimit", 32);
+ // cache shaped word results
+ pref("gfx.font_rendering.wordcache.maxentries", 10000);
+ 
+-pref("gfx.font_rendering.graphite.enabled", true);
++// OFC-Net PPC970MP: disable unused Graphite & OpenType-SVG shaping overhead.
++pref("gfx.font_rendering.graphite.enabled", false);
+ 
+ #ifdef XP_WIN
+ pref("gfx.font_rendering.directwrite.force-enabled", false);
+ pref("gfx.font_rendering.directwrite.use_gdi_table_loading", true);
+ #endif
+ 
+-pref("gfx.font_rendering.opentype_svg.enabled", true);
++pref("gfx.font_rendering.opentype_svg.enabled", false);
+ 
+ #ifdef XP_WIN
+ // comma separated list of backends to use in order of preference
+@@ -1452,7 +1454,7 @@ pref("network.http.max-connections", 256);
+ // If NOT connecting via a proxy, then
+ // a new connection will only be attempted if the number of active persistent
+ // connections to the server is less then max-persistent-connections-per-server.
+-pref("network.http.max-persistent-connections-per-server", 6);
++pref("network.http.max-persistent-connections-per-server", 8);
+ 
+ // If connecting via a proxy, then a
+ // new connection will only be attempted if the number of active persistent
+@@ -1579,7 +1581,8 @@ pref("network.http.spdy.persistent-settings", false);
+ pref("network.http.spdy.ping-threshold", 58);
+ pref("network.http.spdy.ping-timeout", 8);
+ pref("network.http.spdy.send-buffer-size", 0); // 0 - Auto (managed by OS)
+-pref("network.http.spdy.allow-push", true);
++// OFC-Net PPC970MP: disable unsolicited HTTP/2 server push to save RAM/CPU.
++pref("network.http.spdy.allow-push", false);
+ pref("network.http.spdy.push-allowance", 131072);   // 128KB
+ pref("network.http.spdy.pull-allowance", 12582912); // 12MB
+ pref("network.http.spdy.default-concurrent", 100);

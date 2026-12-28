@@ -1,0 +1,57 @@
+# OFC-Net v2.28.2+ mozconfig for WSL2 x86_64 -> Power Mac G5 Quad (powerpc-apple-darwin10.8.0)
+# Exact G5 -O3 AltiVec configuration validated in docs/202_:
+#   XUL: lvx=43,581, mfocrf=2,397, fsqrt/fsqrts=1,142, saveGPR/restGPRx=0, static libstdc++
+#
+# Key flags:
+#   -mcpu=G5 -mtune=G5 -mno-powerpc64 -maltivec -m32 -mmfcrf -mpowerpc-gpopt -mpowerpc-gfxopt
+#     Enables full PPC970 scheduling, 2-cycle mfocrf, HW fsqrt, and -O3 auto-vectorization
+#     without emitting 64-bit GPR instructions that break Darwin PPC32 context switches.
+#   -static-libgcc -static-libstdc++
+#     Eliminates GCC-12-vs-Apple-2007-libstdc++.6 ABI mismatches (0 malloc_error_break).
+#   --enable-chrome-format=omni  (package with JAR_COMPRESSION=none store mode)
+#   dom/u2f note: pass -mlongcall if ld64 reports PPC24 branch-out-of-range in Unified_cpp_dom_u2f0.o.
+
+export OFC_PPC_CROSS="${OFC_PPC_CROSS:-$HOME/ofc_ppc_cross}"
+export OFC_PPC_SYSROOT="${OFC_PPC_SYSROOT:-$HOME/ofc_ppc_sysroot}"
+export OFC_MACOS_SDK="${OFC_MACOS_SDK:-$OFC_PPC_SYSROOT/Developer_PPC/SDKs/MacOSX10.5.sdk}"
+
+export PATH="$OFC_PPC_CROSS/bin:$PATH"
+
+export CC="powerpc-apple-darwin10-gcc --sysroot=$OFC_MACOS_SDK -isysroot $OFC_MACOS_SDK -mmacosx-version-min=10.5 -mcpu=G5 -mtune=G5 -mno-powerpc64 -maltivec -m32 -mmfcrf -mpowerpc-gpopt -mpowerpc-gfxopt -D_PPC970_=1 -DOFC_PPC970_JIT=1 -static-libgcc"
+export CXX="powerpc-apple-darwin10-g++ --sysroot=$OFC_MACOS_SDK -isysroot $OFC_MACOS_SDK -mmacosx-version-min=10.5 -mcpu=G5 -mtune=G5 -mno-powerpc64 -maltivec -m32 -mmfcrf -mpowerpc-gpopt -mpowerpc-gfxopt -D_PPC970_=1 -DOFC_PPC970_JIT=1 -static-libgcc -static-libstdc++"
+
+export HOST_CC="gcc"
+export HOST_CXX="g++"
+export AR="powerpc-apple-darwin10-ar"
+export RANLIB="powerpc-apple-darwin10-ranlib"
+export NM="powerpc-apple-darwin10-nm"
+export OTOOL="powerpc-apple-darwin10-otool"
+export STRIP="powerpc-apple-darwin10-strip"
+export LIPO="powerpc-apple-darwin10-lipo"
+export AUTOCONF="/usr/bin/autoconf2.13"
+export MAKE="/usr/bin/make"
+export PKG_CONFIG="/usr/bin/pkg-config"
+export PKG_CONFIG_LIBDIR="$OFC_PPC_SYSROOT/pkgconfig"
+
+export LDFLAGS="--sysroot=$OFC_MACOS_SDK -isysroot $OFC_MACOS_SDK -L$OFC_PPC_SYSROOT/opt/local/lib -static-libstdc++ -static-libgcc"
+
+ac_add_options --enable-application=basilisk
+ac_add_options --with-branding=basilisk/branding/ofc-net
+ac_add_options --disable-official-branding
+
+ac_add_options --with-macos-sdk=$OFC_MACOS_SDK
+ac_add_options --enable-macos-target=10.5
+ac_add_options --target=powerpc-apple-darwin10.8.0
+ac_add_options --with-toolchain-prefix=powerpc-apple-darwin10-
+
+ac_add_options --enable-optimize="-O3 -falign-functions=32 -falign-loops=32 -falign-jumps=32 -fno-math-errno"
+ac_add_options --enable-chrome-format=omni
+ac_add_options --disable-debug
+ac_add_options --disable-debug-symbols
+ac_add_options --disable-tests
+ac_add_options --disable-crashreporter
+ac_add_options --disable-updater
+ac_add_options --enable-jemalloc
+
+mk_add_options MOZ_MAKE_FLAGS="-j$(nproc)"
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-ofc-net-g5-o3

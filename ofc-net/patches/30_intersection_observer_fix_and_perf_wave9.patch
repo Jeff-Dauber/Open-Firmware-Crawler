@@ -1,0 +1,88 @@
+--- a/dom/webidl/IntersectionObserver.webidl
++++ b/dom/webidl/IntersectionObserver.webidl
+@@ -19,6 +19,8 @@
+   readonly attribute DOMRectReadOnly intersectionRect;
+   [Constant]
+   readonly attribute boolean isIntersecting;
++  [Constant]
++  readonly attribute boolean isVisible;
+   [Constant]
+   readonly attribute double intersectionRatio;
+   [Constant]
+@@ -59,4 +61,6 @@
+   (Element or Document)?  root = null;
+   DOMString rootMargin = "0px";
+   (double or sequence<double>) threshold = 0;
++  boolean trackVisibility = false;
++  double delay = 0;
+ };
+--- a/dom/base/DOMIntersectionObserver.h
++++ b/dom/base/DOMIntersectionObserver.h
+@@ -80,6 +80,11 @@
+     return mIsIntersecting;
+   }
+ 
++  bool IsVisible()
++  {
++    return mIsIntersecting;
++  }
++
+   double IntersectionRatio()
+   {
+     return mIntersectionRatio;
+--- a/dom/base/DOMIntersectionObserver.cpp
++++ b/dom/base/DOMIntersectionObserver.cpp
+@@ -331,7 +331,13 @@
+           root = rootFrame->GetContent()->AsElement();
+           nsIScrollableFrame* scrollFrame = do_QueryFrame(rootFrame);
+           if (scrollFrame) {
+-            rootRect = scrollFrame->GetScrollPortRect();
++            // OFC-Net WP-4J: Transform implicit viewport rootRect into
++            // containingBlock coordinates to match explicit mRoot branch.
++            nsIFrame* containingBlock =
++              nsLayoutUtils::GetContainingBlockForClientRect(rootFrame);
++            rootRect =
++              nsLayoutUtils::TransformFrameRectToAncestor(
++                rootFrame, scrollFrame->GetScrollPortRect(), containingBlock);
+           }
+         }
+       }
+@@ -347,7 +353,8 @@
+     if (value.IsPixelLengthUnit()) {
+       coord.SetCoordValue(value.GetPixelLength());
+     } else if (value.IsFloatUnit(value.GetUnit())) {
+-      coord.SetCoordValue(value.GetFloatValue());
++      // OFC-Net WP-4J: Scale float rootMargin pixels to app units (60 au/px).
++      coord.SetCoordValue(nsPresContext::CSSPixelsToAppUnits(value.GetFloatValue()));
+     } else if (value.IsPercentLengthUnit()) {
+       coord.SetPercentValue(value.GetPercentValue());
+     } else {
+@@ -422,9 +429,16 @@
+     }
+  
+     if (root && target) {
+-      isInSimilarOriginBrowsingContext = CheckSimilarOrigin(root, target) ?
+-        BrowsingContextInfo::SimilarOriginBrowsingContext :
+-        BrowsingContextInfo::DifferentOriginBrowsingContext;
++      // OFC-Net WP-4J: Skip GetBaseDomain / NS_URIIsLocalFile / ETLDEntry
++      // when root and target are in the same document or share a principal.
++      if (isSameDoc || root->NodePrincipal() == target->NodePrincipal()) {
++        isInSimilarOriginBrowsingContext =
++          BrowsingContextInfo::SimilarOriginBrowsingContext;
++      } else {
++        isInSimilarOriginBrowsingContext = CheckSimilarOrigin(root, target) ?
++          BrowsingContextInfo::SimilarOriginBrowsingContext :
++          BrowsingContextInfo::DifferentOriginBrowsingContext;
++      }
+     }
+ 
+     if (isInSimilarOriginBrowsingContext ==
+@@ -432,7 +446,7 @@
+       rootIntersectionRect.Inflate(rootMargin);
+     }
+ 
+-    if (intersectionRect.isSome()) {
++    if (rootFrame && targetFrame && intersectionRect.isSome()) {
+       nsRect intersectionRectRelativeToRoot =
+         nsLayoutUtils::TransformFrameRectToAncestor(
+           targetFrame,

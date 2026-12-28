@@ -1,0 +1,62 @@
+--- a/js/src/frontend/EmitterScope.cpp
++++ b/js/src/frontend/EmitterScope.cpp
+@@ -188,17 +188,21 @@ EmitterScope::searchInEnclosingScope(JSAtom* name, Scope* scope, uint8_t hops)
+     for (ScopeIter si(scope); si; si++) {
+         MOZ_ASSERT(NameIsOnEnvironment(si.scope(), name));
+ 
+-        bool hasEnv = si.hasSyntacticEnvironment();
++        ScopeKind kind = si.kind();
++        if (MOZ_LIKELY(kind == ScopeKind::Global))
++            return NameLocation::Global(BindingKind::Var);
++
++        bool hasEnv = si.hasSyntacticEnvironment();
+ 
+-        switch (si.kind()) {
++        switch (kind) {
+           case ScopeKind::Function:
+             if (hasEnv) {
+                 JSScript* script = si.scope()->as<FunctionScope>().script();
+-                if (script->funHasExtensibleScope())
++                if (MOZ_UNLIKELY(script->funHasExtensibleScope()))
+                     return NameLocation::Dynamic();
+ 
+                 for (BindingIter bi(si.scope()); bi; bi++) {
+-                    if (bi.name() != name)
++                    if (MOZ_LIKELY(bi.name() != name))
+                         continue;
+ 
+                     BindingLocation bindLoc = bi.location();
+@@ -205,6 +209,6 @@ EmitterScope::searchInEnclosingScope(JSAtom* name, Scope* scope, uint8_t hops)
+                     if (bi.hasArgumentSlot() &&
+                         !script->strict() &&
+-                        !script->functionHasParameterExprs())
++                        MOZ_UNLIKELY(!script->functionHasParameterExprs()))
+                     {
+                         // Check for duplicate positional formal parameters.
+                         for (BindingIter bi2(bi); bi2 && bi2.hasArgumentSlot(); bi2++) {
+@@ -228,7 +232,7 @@ EmitterScope::searchInEnclosingScope(JSAtom* name, Scope* scope, uint8_t hops)
+           case ScopeKind::Catch:
+             if (hasEnv) {
+                 for (BindingIter bi(si.scope()); bi; bi++) {
+-                    if (bi.name() != name)
++                    if (MOZ_LIKELY(bi.name() != name))
+                         continue;
+ 
+                     // The name must already have been marked as closed
+@@ -244,7 +248,7 @@ EmitterScope::searchInEnclosingScope(JSAtom* name, Scope* scope, uint8_t hops)
+           case ScopeKind::Module:
+             if (hasEnv) {
+                 for (BindingIter bi(si.scope()); bi; bi++) {
+-                    if (bi.name() != name)
++                    if (MOZ_LIKELY(bi.name() != name))
+                         continue;
+ 
+                     BindingLocation bindLoc = bi.location();
+@@ -273,6 +277,7 @@ EmitterScope::searchInEnclosingScope(JSAtom* name, Scope* scope, uint8_t hops)
+             return NameLocation::Dynamic();
+ 
+           case ScopeKind::Global:
++            MOZ_CRASH("Handled before switch");
+             return NameLocation::Global(BindingKind::Var);
+ 
+           case ScopeKind::With:

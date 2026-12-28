@@ -1,0 +1,90 @@
+--- a/layout/style/nsRuleData.h
++++ b/layout/style/nsRuleData.h
+@@ -30,6 +30,7 @@
+   const uint32_t mSIDs;
+   mozilla::RuleNodeCacheConditions mConditions;
+   bool mIsImportantRule;
++  bool mHasRevertLayer;
+   mozilla::SheetType mLevel;
+   int32_t mLayerIndex;
+   nsPresContext* const mPresContext;
+--- a/layout/style/nsRuleData.cpp
++++ b/layout/style/nsRuleData.cpp
+@@ -29,6 +29,7 @@
+                        nsPresContext* aContext, nsStyleContext* aStyleContext)
+   : mSIDs(aSIDs),
+     mIsImportantRule(false),
++    mHasRevertLayer(false),
+     mLevel(mozilla::SheetType::Unknown),
+     mLayerIndex(0),
+     mPresContext(aContext),
+--- a/layout/style/nsCSSDataBlock.cpp
++++ b/layout/style/nsCSSDataBlock.cpp
+@@ -487,6 +487,7 @@
+         revertLayer.SetRevertLayerValue(aRuleData->mLevel,
+                                         aRuleData->mIsImportantRule,
+                                         aRuleData->mLayerIndex);
++        aRuleData->mHasRevertLayer = true;
+         aRuleData->mConditions.SetUncacheable();
+         MapSinglePropertyInto(iProp, &revertLayer, target, aRuleData);
+         continue;
+@@ -936,6 +937,7 @@
+     revertLayer.SetRevertLayerValue(tokenStream->mLevel,
+                                     tokenStream->mIsImportant,
+                                     tokenStream->mLayerIndex);
++    aRuleData->mHasRevertLayer = true;
+     aRuleData->mConditions.SetUncacheable();
+     MapSinglePropertyInto(physicalProp, &revertLayer, dest, aRuleData);
+     return;
+--- a/layout/style/nsRuleNode.cpp
++++ b/layout/style/nsRuleNode.cpp
+@@ -3274,7 +3274,10 @@
+     recomputeDetail = ResolveVariableReferences(aSID, &ruleData, aContext);
+   }
+ 
++  // OFC-Net WP-4D: Skip full-struct revert-layer scan (XUL+0x2596668)
++  // when no rule in this walk wrote eCSSUnit_RevertLayer (99.9% path).
+   if (aSID != eStyleStruct_Variables &&
++      MOZ_UNLIKELY(ruleData.mHasRevertLayer) &&
+       ResolveRevertLayerValues(aSID, &ruleData, aContext, this)) {
+     recomputeDetail = true;
+   }
+@@ -5028,8 +5031,10 @@
+     }
+ 
+     ResolveVariableReferences(eStyleStruct_Font, &ruleData, aContext);
+-    ResolveRevertLayerValues(eStyleStruct_Font, &ruleData, aContext,
+-                             context->RuleNode());
++    if (MOZ_UNLIKELY(ruleData.mHasRevertLayer)) {
++      ResolveRevertLayerValues(eStyleStruct_Font, &ruleData, aContext,
++                               context->RuleNode());
++    }
+ 
+     RuleNodeCacheConditions dummy;
+     nsRuleNode::SetFont(aPresContext, context,
+--- a/dom/base/nsAttrValue.cpp
++++ b/dom/base/nsAttrValue.cpp
+@@ -1203,6 +1203,14 @@
+ 
+ struct AtomArrayStringComparator {
+   bool Equals(nsIAtom* atom, const nsAString& string) const {
++    // OFC-Net WP-4D: Fast-reject on length and first char before Equals().
++    if (atom->GetLength() != string.Length()) {
++      return false;
++    }
++    if (string.Length() > 0 &&
++        atom->GetUTF16String()[0] != string.First()) {
++      return false;
++    }
+     return atom->Equals(string);
+   }
+ };
+@@ -1214,7 +1222,7 @@
+     case eAtomBase:
+     {
+       nsIAtom* atom = GetAtomValue();
+-      return atom->Equals(aValue);
++      return AtomArrayStringComparator().Equals(atom, aValue);
+     }
+     default:
+     {

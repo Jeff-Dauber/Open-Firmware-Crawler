@@ -1,0 +1,50 @@
+--- a/layout/style/nsCSSRuleUtils.cpp
++++ b/layout/style/nsCSSRuleUtils.cpp
+@@ -653,8 +653,12 @@
+              "is false since we don't know how to set it correctly in "
+              "Has(Attribute|State)DependentStyle");
+ 
++  // OFC-Net WP-4E: ::part() can only match elements inside a shadow tree.
++  // Skip walking mPseudoClassList on light-DOM elements (~99.9% path).
+   nsPseudoClassList* partPseudo =
+-    FindPseudoClass(aSelector, CSSPseudoClassType::part);
++    (aSelector->mPseudoClassList && aElement->GetContainingShadowHost())
++      ? FindPseudoClass(aSelector, CSSPseudoClassType::part)
++      : nullptr;
+ 
+   if (aNodeMatchContext.mIsFeatureless && !partPseudo &&
+       !CanMatchFeaturelessElement(aSelector)) {
+--- a/layout/style/RuleCascadeData.cpp
++++ b/layout/style/RuleCascadeData.cpp
+@@ -611,8 +611,11 @@
+ {
+   int32_t nameSpace = aElement->GetNameSpaceID();
+   nsIAtom* tag = aElement->NodeInfo()->NameAtom();
+-  nsIAtom* id = aElement->GetID();
+-  const nsAttrValue* classList = aElement->GetClasses();
++  // OFC-Net WP-4E: Skip GetID()/GetClasses() (GetAttr/DoGetClasses) when
++  // the corresponding rule hash table in this cascade has zero entries.
++  nsIAtom* id = mIdTable.EntryCount() > 0 ? aElement->GetID() : nullptr;
++  const nsAttrValue* classList =
++    mClassTable.EntryCount() > 0 ? aElement->GetClasses() : nullptr;
+ 
+   MOZ_ASSERT(tag, "How could we not have a tag?");
+ 
+--- a/dom/base/nsAttrValue.cpp
++++ b/dom/base/nsAttrValue.cpp
+@@ -1182,10 +1182,15 @@
+         }
+ 
+         nsDependentAtomString val1(aValue);
++        const uint32_t targetLen = aValue->GetLength();
+ 
+         for (nsCOMPtr<nsIAtom> *cur = array->Elements(),
+                                *end = cur + array->Length();
+              cur != end; ++cur) {
++          // OFC-Net WP-4E: Fast-reject atom length mismatch before compare.
++          if ((*cur)->GetLength() != targetLen) {
++            continue;
++          }
+           // For performance reasons, don't do a full on unicode case
+           // insensitive string comparison. This is only used for quirks mode
+           // anyway.

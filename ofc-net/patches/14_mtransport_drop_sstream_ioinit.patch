@@ -1,0 +1,32 @@
+--- a/media/mtransport/logging.h
++++ b/media/mtransport/logging.h
+@@ -8,7 +8,12 @@
+ #ifndef logging_h__
+ #define logging_h__
+ 
++// On non-debug Darwin PPC32 builds, avoid pulling <sstream> -> <iostream>
++// into every WebRTC/mtransport TU (eliminates std::ios_base::Init __ioinit
++// startup malloc/free warnings across XUL, e.g. MediaPipelineFactory.cpp).
++#if defined(DEBUG) || !(defined(__ppc__) || defined(__POWERPC__))
+ #include <sstream>
++#endif
+ #include "mozilla/Logging.h"
+ 
+ #define ML_ERROR            mozilla::LogLevel::Error
+@@ -25,6 +30,7 @@
+     return log;                                 \
+   }
+ 
++#if defined(DEBUG) || !(defined(__ppc__) || defined(__POWERPC__))
+ #define MOZ_MTLOG(level, b) \
+   do {                                                                  \
+     if (MOZ_LOG_TEST(getLogModule(), level)) {                           \
+@@ -33,5 +39,8 @@
+       MOZ_LOG(getLogModule(), level, ("%s", str.str().c_str()));         \
+     }                                                                   \
+   } while(0)
++#else
++#define MOZ_MTLOG(level, b) do {} while (0)
++#endif
+ 
+ #endif // logging_h__

@@ -1,0 +1,93 @@
+--- a/layout/style/nsCSSRuleUtils.cpp
++++ b/layout/style/nsCSSRuleUtils.cpp
+@@ -656,7 +656,7 @@
+   // OFC-Net WP-4E: ::part() can only match elements inside a shadow tree.
+   // Skip walking mPseudoClassList on light-DOM elements (~99.9% path).
+   nsPseudoClassList* partPseudo =
+-    (aSelector->mPseudoClassList && aElement->GetContainingShadowHost())
++    (aSelector->mPseudoClassList && aElement->IsInShadowTree())
+       ? FindPseudoClass(aSelector, CSSPseudoClassType::part)
+       : nullptr;
+ 
+@@ -1762,6 +1762,8 @@
+     aTreeMatchContext.mRelativeSelectorAnchor);
+   aTreeMatchContext.mRelativeSelectorAnchor = aAnchor;
+ 
++  // OFC-Net WP-4F: Cache first element child once across all :has() branches.
++  Element* firstChildElem = aAnchor->GetFirstElementChild();
+   for (nsCSSSelectorList* relative = aList;
+        relative;
+        relative = relative->mNext) {
+@@ -1799,7 +1801,7 @@
+         // combinator, walk only direct element children instead of the
+         // entire descendant subtree.
+         if (leftmost == relative->mSelectors) {
+-          for (Element* child = aAnchor->GetFirstElementChild();
++          for (Element* child = firstChildElem;
+                child;
+                child = child->GetNextElementSibling()) {
+             if (matchesCandidate(child,
+@@ -1814,7 +1816,7 @@
+       case char16_t(' '):
+         // OFC-Net WP-4C: Leaf elements with zero element children cannot
+         // match any descendant :has() selector.
+-        if (!aAnchor->GetFirstElementChild()) {
++        if (!firstChildElem) {
+           break;
+         }
+         for (nsIContent* node = aAnchor->GetFirstChild();
+--- a/layout/style/RuleCascadeData.cpp
++++ b/layout/style/RuleCascadeData.cpp
+@@ -663,7 +663,7 @@
+       RULE_HASH_STAT_INCREMENT_LIST_COUNT(entry->mRules, mElementIdCalls);
+     }
+   }
+-  if (mClassTable.EntryCount() > 0) {
++  if (classCount > 0 && mClassTable.EntryCount() > 0) {
+     for (int32_t index = 0; index < classCount; ++index) {
+       auto entry = static_cast<RuleHashTableEntry*>(
+         mClassTable.Search(classList->AtomAt(index)));
+@@ -1025,6 +1025,16 @@
+   StateSelector *iter = mStateSelectors.Elements(),
+                      *end = iter + mStateSelectors.Length();
+   NodeMatchContext nodeContext(aStateMask, false);
++  // OFC-Net WP-4F: Hoist element tag/ID/case-mode out of mStateSelectors loop
++  // to reject mismatched :hover/:focus rules before calling SelectorMatches().
++  Element* targetElem = aData->mElement;
++  nsIAtom* elemTag = targetElem->NodeInfo()->NameAtom();
++  nsIAtom* elemID = targetElem->GetID();
++  const bool isHTML =
++    aData->mTreeMatchContext.mIsHTMLDocument && targetElem->IsHTMLElement();
++  const bool isCaseSensitive =
++    aData->mTreeMatchContext.mCompatMode != eCompatibility_NavQuirks;
++  const bool isInShadow = targetElem->IsInShadowTree();
+   for (; iter != end; ++iter) {
+     nsCSSSelector* selector = iter->mSelector;
+     EventStates states = iter->mStates;
+@@ -1076,7 +1086,12 @@
+                                               selectorFlags,
+                                               nullptr,
+                                               aStateMask)) &&
+-        nsCSSRuleUtils::SelectorMatches(aData->mElement,
++        (isInShadow || aData->mTreeMatchContext.mForAssignedSlot ||
++         ((!selector->mLowercaseTag ||
++           (isHTML ? selector->mLowercaseTag : selector->mCasedTag) == elemTag) &&
++          (!isCaseSensitive || !selector->mIDList ||
++           selector->mIDList->mAtom == elemID))) &&
++        nsCSSRuleUtils::SelectorMatches(targetElem,
+                                         selector,
+                                         nodeContext,
+                                         aData->mTreeMatchContext,
+--- a/dom/base/nsAttrValue.cpp
++++ b/dom/base/nsAttrValue.cpp
+@@ -1178,6 +1178,10 @@
+       if (Type() == eAtomArray) {
+         AtomArray* array = GetAtomArrayValue();
+         if (aCaseSensitive == eCaseMatters) {
++          // OFC-Net WP-4F: Fast-path single-class elements inline.
++          if (array->Length() == 1) {
++            return array->ElementAt(0) == aValue;
++          }
+           return array->Contains(aValue);
+         }
+ 

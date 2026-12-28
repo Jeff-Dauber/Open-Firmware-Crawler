@@ -1,0 +1,74 @@
+diff --git a/js/src/ds/BitArray.h b/js/src/ds/BitArray.h
+index 0000000..0000000 100644
+--- a/js/src/ds/BitArray.h
++++ b/js/src/ds/BitArray.h
+@@ -65,6 +65,32 @@
+         return true;
+     }
+ 
++    // OFC-Net WP-3M: Word-wise scan for the next set bit >= start.
++    // Turns up to 252 scalar bit checks in findDecommittedArenaOffset()
++    // into <= 8 uint32_t word loads + __builtin_ctz (PowerISA 2.01-safe).
++    size_t findNextSet(size_t start) const {
++        if (start >= nbits)
++            return nbits;
++        size_t idx = start / bitsPerElement;
++        WordT word = map[idx] & (WordT(-1) << (start % bitsPerElement));
++        while (true) {
++            if (word) {
++#if defined(__GNUC__)
++                size_t bit = size_t(__builtin_ctz(word));
++#else
++                size_t bit = 0;
++                while ((word & (WordT(1) << bit)) == 0)
++                    bit++;
++#endif
++                size_t res = idx * bitsPerElement + bit;
++                return res < nbits ? res : nbits;
++            }
++            if (++idx >= numSlots)
++                return nbits;
++            word = map[idx];
++        }
++    }
++
+     static void getIndexAndMask(size_t offset, size_t* indexp, WordT* maskp) {
+         static_assert(bitsPerElement == 32, "unexpected bitsPerElement value");
+         *indexp = offset / bitsPerElement;
+diff --git a/js/src/gc/Allocator.cpp b/js/src/gc/Allocator.cpp
+index 0000000..0000000 100644
+--- a/js/src/gc/Allocator.cpp
++++ b/js/src/gc/Allocator.cpp
+@@ -478,6 +478,11 @@
+ 
+     Arena* arena = &arenas[offset];
+     MarkPagesInUse(arena, ArenaSize);
++#if defined(__GNUC__) && (defined(__ppc__) || defined(__POWERPC__))
++    // Note: Do NOT emit 128 B dcbz here — MarkPagesInUse is a no-op on
++    // Darwin and setAsNotAllocated() touches only the arena header.
++    __builtin_prefetch(arena, 1, 3);
++#endif
+     arena->setAsNotAllocated();
+ 
+     return arena;
+@@ -493,14 +498,12 @@
+ Chunk::findDecommittedArenaOffset()
+ {
+     /* Note: lastFreeArenaOffset can be past the end of the list. */
+-    for (unsigned i = info.lastDecommittedArenaOffset; i < ArenasPerChunk; i++) {
+-        if (decommittedArenas.get(i))
+-            return i;
+-    }
+-    for (unsigned i = 0; i < info.lastDecommittedArenaOffset; i++) {
+-        if (decommittedArenas.get(i))
+-            return i;
+-    }
++    size_t offset = decommittedArenas.findNextSet(info.lastDecommittedArenaOffset);
++    if (offset < ArenasPerChunk)
++        return uint32_t(offset);
++    offset = decommittedArenas.findNextSet(0);
++    if (offset < info.lastDecommittedArenaOffset)
++        return uint32_t(offset);
+     MOZ_CRASH("No decommitted arenas found.");
+ }
+ 

@@ -1,0 +1,77 @@
+--- a/toolkit/xre/nsEmbedFunctions.cpp
++++ b/toolkit/xre/nsEmbedFunctions.cpp
+@@ -7,6 +7,9 @@
+ #include "base/basictypes.h"
+ 
+ #include "nsXULAppAPI.h"
++#if defined(XP_MACOSX)
++#include <sys/resource.h>
++#endif
+ 
+ #include <stdlib.h>
+ #if defined(MOZ_WIDGET_GTK)
+--- a/toolkit/xre/nsAppRunner.cpp
++++ b/toolkit/xre/nsAppRunner.cpp
+@@ -2746,6 +2746,18 @@
+     MozExpectedExit();
+   });
+ 
++#if defined(XP_MACOSX)
++  {
++    struct rlimit rl;
++    if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
++      rlim_t target = (rl.rlim_max == RLIM_INFINITY) ? 4096 : (rl.rlim_max < 4096 ? rl.rlim_max : 4096);
++      if (rl.rlim_cur < target) {
++        rl.rlim_cur = target;
++        setrlimit(RLIMIT_NOFILE, &rl);
++      }
++    }
++  }
++#endif
+   StartupTimeline::Record(StartupTimeline::MAIN);
+ 
+   if (PR_GetEnv("MOZ_CHAOSMODE")) {
+--- a/toolkit/xre/nsEmbedFunctions.cpp
++++ b/toolkit/xre/nsEmbedFunctions.cpp
+@@ -303,6 +303,18 @@
+   PROFILER_LABEL("Startup", "XRE_InitChildProcess",
+     js::ProfileEntry::Category::OTHER);
+ 
++#if defined(XP_MACOSX)
++  {
++    struct rlimit rl;
++    if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
++      rlim_t target = (rl.rlim_max == RLIM_INFINITY) ? 4096 : (rl.rlim_max < 4096 ? rl.rlim_max : 4096);
++      if (rl.rlim_cur < target) {
++        rl.rlim_cur = target;
++        setrlimit(RLIMIT_NOFILE, &rl);
++      }
++    }
++  }
++#endif
+   // Complete 'task_t' exchange for Mac OS X. This structure has the same size
+   // regardless of architecture so we don't have any cross-arch issues here.
+ #ifdef XP_MACOSX
+--- a/dom/media/platforms/ffmpeg/FFmpegVideoDecoder.cpp
++++ b/dom/media/platforms/ffmpeg/FFmpegVideoDecoder.cpp
+@@ -150,6 +150,7 @@
+   decode_threads = std::min(decode_threads, PR_GetNumberOfProcessors() - 1);
+   decode_threads = std::max(decode_threads, 1);
+   mCodecContext->thread_count = decode_threads;
++  mCodecContext->flags2 |= AV_CODEC_FLAG2_FAST;
+   if (decode_threads > 1) {
+     mCodecContext->thread_type = FF_THREAD_SLICE | FF_THREAD_FRAME;
+   }
+--- a/basilisk/app/profile/basilisk.js
++++ b/basilisk/app/profile/basilisk.js
+@@ -1420,7 +1420,9 @@
+ pref("webgl.disabled", true);
+ 
+ // OFC-Net v2.28.2 G5 -O3 Parity+ defaults
+-pref("ofc.net.version", "2.28.3");
++pref("ofc.net.version", "2.29.0");
++pref("dom.script_loader.bytecode_cache.enabled", true);
++pref("dom.script_loader.bytecode_cache.strategy", -1);
+ pref("toolkit.storage.synchronous", 0);
+ pref("gfx.font_rendering.graphite.enabled", false);
+ pref("extensions.autoDisableScopes", 0);

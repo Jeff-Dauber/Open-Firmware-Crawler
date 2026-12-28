@@ -1,0 +1,1130 @@
+--- a/platform/layout/style/CSSVariableValues.h
++++ b/platform/layout/style/CSSVariableValues.h
+@@ -31,10 +31,14 @@
+ 
+   /**
+    * Returns true if both objects share the exact same underlying CoW storage
+-   * (including both being empty).
++   * with no local delta overrides (including both being empty).
+    */
+   bool SharesStorageWith(const CSSVariableValues& aOther) const
+-    { return mInner == aOther.mInner; }
++    {
++      return mInner == aOther.mInner &&
++             mOverrides.IsEmpty() &&
++             aOther.mOverrides.IsEmpty();
++    }
+ 
+   /**
+    * Returns true if a variable with the given name exists in this set.
+@@ -92,6 +96,8 @@
+   void AddVariablesToResolver(CSSVariableResolver* aResolver) const;
+ 
+ private:
++  static const size_t kMaxOverrides = 8;
++
+   struct Variable
+   {
+     Variable()
+@@ -115,6 +121,25 @@
+     nsCSSTokenSerializationType mLastToken;
+   };
+ 
++  struct OverrideEntry
++  {
++    OverrideEntry()
++      : mOverridesBase(false)
++    {}
++
++    OverrideEntry(const nsAString& aVariableName,
++                  const nsString& aValue,
++                  nsCSSTokenSerializationType aFirstToken,
++                  nsCSSTokenSerializationType aLastToken,
++                  bool aOverridesBase)
++      : mVar(aVariableName, aValue, aFirstToken, aLastToken)
++      , mOverridesBase(aOverridesBase)
++    {}
++
++    Variable mVar;
++    bool mOverridesBase;
++  };
++
+   struct Inner
+   {
+     NS_INLINE_DECL_REFCOUNTING(Inner)
+@@ -145,11 +170,23 @@
+   };
+ 
+   /**
+-   * Ensures mInner is non-null and uniquely owned before mutation.
++   * Flattens mInner + mOverrides into a fresh uniquely owned Inner and clears
++   * the delta overlay.
++   */
++  void MaterializeUnique(size_t aMinCapacity = 0);
++
++  /**
++   * Ensures mInner is non-null, uniquely owned, and mOverrides is empty.
+    */
+   void EnsureUnique(size_t aMinCapacity = 0);
+ 
+   /**
++   * Finds an entry in mOverrides by name, or returns nullptr.
++   */
++  const OverrideEntry* FindOverride(const nsAString& aName) const;
++  OverrideEntry* FindOverride(const nsAString& aName);
++
++  /**
+    * Adds all the variables from aOther into this object.
+    */
+   void CopyVariablesFrom(const CSSVariableValues& aOther);
+@@ -168,19 +205,32 @@
+       h ^= static_cast<uint32_t>(aName.Last()) << 16;
+     }
+     if (!aValue.IsEmpty()) {
+-      h ^= static_cast<uint32_t>(aValue.First()) << 7;
+-      h ^= static_cast<uint32_t>(aValue.Last()) << 23;
++      h ^= static_cast<uint32_t>(aValue.First()) * 0x27d4eb2fu;
++      h ^= static_cast<uint32_t>(aValue.Last()) << 24;
+     }
+     return h;
+   }
+ 
+   /**
+-   * Refcounted copy-on-write payload (nullptr represents empty).
++   * Refcounted copy-on-write base payload (nullptr represents empty).
+    * Makes copying inherited :root sets and comparing equal inherited sets O(1).
+    */
+   RefPtr<Inner> mInner;
++
++  /**
++   * Compact delta overlay (<= kMaxOverrides entries) layered atop a shared
++   * mInner so child elements setting 1..8 local custom properties avoid
++   * cloning :root's thousands of variables.
++   */
++  nsTArray<OverrideEntry> mOverrides;
++
++  /**
++   * Number of entries in mOverrides with !mOverridesBase (new names not
++   * present in mInner).
++   */
++  uint32_t mAddedCount;
+ };
+ 
+ } // namespace mozilla
+ 
+-#endif
++#endif // mozilla_CSSVariableValues_h
+--- a/platform/layout/style/CSSVariableValues.cpp
++++ b/platform/layout/style/CSSVariableValues.cpp
+@@ -12,13 +12,30 @@
+ 
+ namespace mozilla {
+ 
++static bool
++VariablesEqual(const nsString& aValA,
++               nsCSSTokenSerializationType aFirstA,
++               nsCSSTokenSerializationType aLastA,
++               const nsString& aValB,
++               nsCSSTokenSerializationType aFirstB,
++               nsCSSTokenSerializationType aLastB)
++{
++  return aFirstA == aFirstB &&
++         aLastA == aLastB &&
++         aValA.Length() == aValB.Length() &&
++         aValA.Equals(aValB);
++}
++
+ CSSVariableValues::CSSVariableValues()
++  : mAddedCount(0)
+ {
+   MOZ_COUNT_CTOR(CSSVariableValues);
+ }
+ 
+ CSSVariableValues::CSSVariableValues(const CSSVariableValues& aOther)
+   : mInner(aOther.mInner)
++  , mOverrides(aOther.mOverrides)
++  , mAddedCount(aOther.mAddedCount)
+ {
+   MOZ_COUNT_CTOR(CSSVariableValues);
+ }
+@@ -33,64 +50,194 @@
+ {
+   if (this != &aOther) {
+     mInner = aOther.mInner;
++    mOverrides = aOther.mOverrides;
++    mAddedCount = aOther.mAddedCount;
+   }
+   return *this;
+ }
+ 
++const CSSVariableValues::OverrideEntry*
++CSSVariableValues::FindOverride(const nsAString& aName) const
++{
++  const size_t n = mOverrides.Length();
++  if (n == 0) {
++    return nullptr;
++  }
++  const size_t nameLen = aName.Length();
++  for (size_t i = 0; i < n; ++i) {
++    const OverrideEntry& entry = mOverrides[i];
++    if (entry.mVar.mVariableName.Length() == nameLen &&
++        entry.mVar.mVariableName.Equals(aName)) {
++      return &entry;
++    }
++  }
++  return nullptr;
++}
++
++CSSVariableValues::OverrideEntry*
++CSSVariableValues::FindOverride(const nsAString& aName)
++{
++  const size_t n = mOverrides.Length();
++  if (n == 0) {
++    return nullptr;
++  }
++  const size_t nameLen = aName.Length();
++  for (size_t i = 0; i < n; ++i) {
++    OverrideEntry& entry = mOverrides[i];
++    if (entry.mVar.mVariableName.Length() == nameLen &&
++        entry.mVar.mVariableName.Equals(aName)) {
++      return &entry;
++    }
++  }
++  return nullptr;
++}
++
+ bool
+ CSSVariableValues::operator==(const CSSVariableValues& aOther) const
+ {
+-  if (this == &aOther || mInner == aOther.mInner) {
++  if (this == &aOther || SharesStorageWith(aOther)) {
+     return true;
+   }
+ 
+-  if (!mInner || !aOther.mInner) {
+-    return Count() == 0 && aOther.Count() == 0;
+-  }
+-
+-  const nsTArray<Variable>& thisVars = mInner->mVariables;
+-  const nsTArray<Variable>& otherVars = aOther.mInner->mVariables;
+-  size_t len = thisVars.Length();
+-  if (len != otherVars.Length() || mInner->mHash != aOther.mInner->mHash) {
++  size_t len = Count();
++  if (len != aOther.Count()) {
+     return false;
+   }
++  if (len == 0) {
++    return true;
++  }
+ 
+-  for (size_t thisIndex = 0; thisIndex < len; ++thisIndex) {
+-    const Variable& thisVar = thisVars[thisIndex];
+-    const Variable& sameIdxOther = otherVars[thisIndex];
+-    // Fast path: inherited CSSVariableValues almost always share insertion order.
+-    // Compare cheap integer fields before calling UTF-16 Equals().
+-    if (thisVar.mFirstToken == sameIdxOther.mFirstToken &&
+-        thisVar.mLastToken == sameIdxOther.mLastToken &&
+-        thisVar.mVariableName.Length() == sameIdxOther.mVariableName.Length() &&
+-        thisVar.mValue.Length() == sameIdxOther.mValue.Length() &&
+-        thisVar.mVariableName.Equals(sameIdxOther.mVariableName)) {
+-      if (!thisVar.mValue.Equals(sameIdxOther.mValue)) {
++  // OFC-Net W21: O(1) delta comparison when both objects share the same CoW base.
++  if (mInner == aOther.mInner) {
++    nsString otherVal;
++    nsCSSTokenSerializationType otherFirst, otherLast;
++    for (size_t i = 0, n = mOverrides.Length(); i < n; ++i) {
++      const Variable& v = mOverrides[i].mVar;
++      if (!aOther.Get(v.mVariableName, otherVal, otherFirst, otherLast) ||
++          !VariablesEqual(v.mValue, v.mFirstToken, v.mLastToken,
++                          otherVal, otherFirst, otherLast)) {
++        return false;
++      }
++    }
++    for (size_t i = 0, n = aOther.mOverrides.Length(); i < n; ++i) {
++      const Variable& v = aOther.mOverrides[i].mVar;
++      if (!Get(v.mVariableName, otherVal, otherFirst, otherLast) ||
++          !VariablesEqual(v.mValue, v.mFirstToken, v.mLastToken,
++                          otherVal, otherFirst, otherLast)) {
+         return false;
+       }
+-      continue;
+     }
++    return true;
++  }
+ 
+-    size_t otherIndex;
+-    if (!aOther.mInner->mVariableIDs.Get(thisVar.mVariableName, &otherIndex)) {
++  if (mOverrides.IsEmpty() && aOther.mOverrides.IsEmpty()) {
++    if (!mInner || !aOther.mInner) {
+       return false;
+     }
+-    const Variable& otherVar = otherVars[otherIndex];
+-    if (thisVar.mFirstToken != otherVar.mFirstToken ||
+-        thisVar.mLastToken != otherVar.mLastToken ||
+-        thisVar.mValue.Length() != otherVar.mValue.Length() ||
+-        !thisVar.mValue.Equals(otherVar.mValue)) {
++    const nsTArray<Variable>& thisVars = mInner->mVariables;
++    const nsTArray<Variable>& otherVars = aOther.mInner->mVariables;
++    if (mInner->mHash != aOther.mInner->mHash) {
+       return false;
+     }
++
++    for (size_t thisIndex = 0; thisIndex < len; ++thisIndex) {
++      const Variable& thisVar = thisVars[thisIndex];
++      const Variable& sameIdxOther = otherVars[thisIndex];
++      if (thisVar.mFirstToken == sameIdxOther.mFirstToken &&
++          thisVar.mLastToken == sameIdxOther.mLastToken &&
++          thisVar.mVariableName.Length() == sameIdxOther.mVariableName.Length() &&
++          thisVar.mValue.Length() == sameIdxOther.mValue.Length() &&
++          thisVar.mVariableName.Equals(sameIdxOther.mVariableName)) {
++        if (!thisVar.mValue.Equals(sameIdxOther.mValue)) {
++          return false;
++        }
++        continue;
++      }
++
++      size_t otherIndex;
++      if (!aOther.mInner->mVariableIDs.Get(thisVar.mVariableName, &otherIndex)) {
++        return false;
++      }
++      const Variable& otherVar = otherVars[otherIndex];
++      if (!VariablesEqual(thisVar.mValue, thisVar.mFirstToken, thisVar.mLastToken,
++                          otherVar.mValue, otherVar.mFirstToken, otherVar.mLastToken)) {
++        return false;
++      }
++    }
++    return true;
+   }
+ 
++  // General fallback when distinct bases have delta overlays.
++  nsString name, valA, valB;
++  nsCSSTokenSerializationType firstA, lastA, firstB, lastB;
++  for (size_t i = 0; i < len; ++i) {
++    GetVariableAt(i, name);
++    if (!Get(name, valA, firstA, lastA) ||
++        !aOther.Get(name, valB, firstB, lastB) ||
++        !VariablesEqual(valA, firstA, lastA, valB, firstB, lastB)) {
++      return false;
++    }
++  }
+   return true;
+ }
+ 
+ void
++CSSVariableValues::MaterializeUnique(size_t aMinCapacity)
++{
++  size_t baseLen = mInner ? mInner->mVariables.Length() : 0;
++  size_t totalLen = baseLen + mAddedCount;
++  size_t cap = std::max(aMinCapacity, totalLen);
++
++  RefPtr<Inner> copy = new Inner();
++  if (cap > 0) {
++    copy->mVariables.SetCapacity(cap);
++    if (cap > 16) {
++      nsDataHashtable<nsStringHashKey, size_t> sized(
++        static_cast<uint32_t>(cap));
++      copy->mVariableIDs.SwapElements(sized);
++    }
++  }
++
++  uint32_t hash = 0;
++  if (mInner) {
++    copy->mVariables.AppendElements(mInner->mVariables);
++    hash = mInner->mHash;
++    for (size_t i = 0; i < baseLen; ++i) {
++      copy->mVariableIDs.Put(copy->mVariables[i].mVariableName, i);
++    }
++  }
++
++  for (size_t i = 0, n = mOverrides.Length(); i < n; ++i) {
++    const Variable& ov = mOverrides[i].mVar;
++    size_t existingId;
++    if (copy->mVariableIDs.Get(ov.mVariableName, &existingId)) {
++      Variable& dst = copy->mVariables[existingId];
++      hash ^= VarFingerprint(dst.mVariableName, dst.mValue,
++                             dst.mFirstToken, dst.mLastToken);
++      dst.mValue = ov.mValue;
++      dst.mFirstToken = ov.mFirstToken;
++      dst.mLastToken = ov.mLastToken;
++      hash ^= VarFingerprint(dst.mVariableName, dst.mValue,
++                             dst.mFirstToken, dst.mLastToken);
++    } else {
++      size_t newId = copy->mVariables.Length();
++      copy->mVariables.AppendElement(ov);
++      copy->mVariableIDs.Put(copy->mVariables[newId].mVariableName, newId);
++      hash ^= VarFingerprint(ov.mVariableName, ov.mValue,
++                             ov.mFirstToken, ov.mLastToken);
++    }
++  }
++
++  copy->mHash = hash;
++  mInner = copy.forget();
++  mOverrides.Clear();
++  mAddedCount = 0;
++}
++
++void
+ CSSVariableValues::EnsureUnique(size_t aMinCapacity)
+ {
+-  if (!mInner) {
++  if (!mInner && mOverrides.IsEmpty()) {
+     mInner = new Inner();
+     if (aMinCapacity > 0) {
+       mInner->mVariables.SetCapacity(aMinCapacity);
+@@ -103,35 +250,18 @@
+     return;
+   }
+ 
+-  if (!mInner->IsShared()) {
++  if (mInner && !mInner->IsShared() && mOverrides.IsEmpty()) {
+     return;
+   }
+ 
+-  const nsTArray<Variable>& srcVars = mInner->mVariables;
+-  size_t n = srcVars.Length();
+-  size_t cap = std::max(aMinCapacity, n);
+-  RefPtr<Inner> copy = new Inner();
+-  if (cap > 0) {
+-    copy->mVariables.SetCapacity(cap);
+-    copy->mVariables.AppendElements(srcVars);
+-    copy->mHash = mInner->mHash;
+-    if (cap > 16) {
+-      nsDataHashtable<nsStringHashKey, size_t> sized(
+-        static_cast<uint32_t>(cap));
+-      copy->mVariableIDs.SwapElements(sized);
+-    }
+-    for (size_t i = 0; i < n; i++) {
+-      copy->mVariableIDs.Put(copy->mVariables[i].mVariableName, i);
+-    }
+-  }
+-  mInner = copy.forget();
++  MaterializeUnique(aMinCapacity);
+ }
+ 
+ void
+ CSSVariableValues::Reserve(size_t aCapacity)
+ {
+-  // OFC-Net W19: Never detach a shared CoW payload just to reserve capacity.
+-  if (aCapacity == 0 || !mInner || mInner->IsShared()) {
++  // OFC-Net W19/W21: Never detach a shared CoW payload just to reserve capacity.
++  if (aCapacity == 0 || !mInner || mInner->IsShared() || !mOverrides.IsEmpty()) {
+     return;
+   }
+   if (aCapacity > mInner->mVariables.Capacity()) {
+@@ -147,18 +277,25 @@
+ size_t
+ CSSVariableValues::Count() const
+ {
+-  return mInner ? mInner->mVariables.Length() : 0;
++  return (mInner ? mInner->mVariables.Length() : 0) + mAddedCount;
+ }
+ 
+ bool
+ CSSVariableValues::Has(const nsAString& aName) const
+ {
++  if (FindOverride(aName)) {
++    return true;
++  }
+   return mInner && mInner->mVariableIDs.Get(aName, nullptr);
+ }
+ 
+ bool
+ CSSVariableValues::Get(const nsAString& aName, nsString& aValue) const
+ {
++  if (const OverrideEntry* entry = FindOverride(aName)) {
++    aValue = entry->mVar.mValue;
++    return true;
++  }
+   if (!mInner) {
+     return false;
+   }
+@@ -176,6 +313,12 @@
+                        nsCSSTokenSerializationType& aFirstToken,
+                        nsCSSTokenSerializationType& aLastToken) const
+ {
++  if (const OverrideEntry* entry = FindOverride(aName)) {
++    aValue = entry->mVar.mValue;
++    aFirstToken = entry->mVar.mFirstToken;
++    aLastToken = entry->mVar.mLastToken;
++    return true;
++  }
+   if (!mInner) {
+     return false;
+   }
+@@ -193,8 +336,24 @@
+ void
+ CSSVariableValues::GetVariableAt(size_t aIndex, nsAString& aName) const
+ {
+-  MOZ_ASSERT(mInner);
+-  aName = mInner->mVariables[aIndex].mVariableName;
++  size_t baseLen = mInner ? mInner->mVariables.Length() : 0;
++  if (aIndex < baseLen) {
++    aName = mInner->mVariables[aIndex].mVariableName;
++    return;
++  }
++  size_t target = aIndex - baseLen;
++  size_t seen = 0;
++  for (size_t i = 0, n = mOverrides.Length(); i < n; ++i) {
++    const OverrideEntry& entry = mOverrides[i];
++    if (!entry.mOverridesBase) {
++      if (seen == target) {
++        aName = entry.mVar.mVariableName;
++        return;
++      }
++      ++seen;
++    }
++  }
++  MOZ_ASSERT_UNREACHABLE("CSSVariableValues::GetVariableAt index out of range");
+ }
+ 
+ void
+@@ -203,18 +362,32 @@
+                        nsCSSTokenSerializationType aFirstToken,
+                        nsCSSTokenSerializationType aLastToken)
+ {
+-  // OFC-Net W19: Avoid detaching a shared CoW payload on no-op writes.
+-  if (mInner && mInner->IsShared()) {
+-    size_t existingId;
+-    if (mInner->mVariableIDs.Get(aName, &existingId)) {
+-      const Variable& existing = mInner->mVariables[existingId];
+-      if (existing.mFirstToken == aFirstToken &&
+-          existing.mLastToken == aLastToken &&
+-          existing.mValue.Length() == aValue.Length() &&
+-          existing.mValue.Equals(aValue)) {
++  // OFC-Net W21: When mInner is shared or an overlay already exists,
++  // record up to kMaxOverrides local mutations without cloning :root.
++  if (mInner && (mInner->IsShared() || !mOverrides.IsEmpty())) {
++    if (OverrideEntry* existing = FindOverride(aName)) {
++      existing->mVar.mValue = aValue;
++      existing->mVar.mFirstToken = aFirstToken;
++      existing->mVar.mLastToken = aLastToken;
++      return;
++    }
++    size_t baseId;
++    bool inBase = mInner->mVariableIDs.Get(aName, &baseId);
++    if (inBase) {
++      const Variable& baseVar = mInner->mVariables[baseId];
++      if (VariablesEqual(baseVar.mValue, baseVar.mFirstToken, baseVar.mLastToken,
++                         aValue, aFirstToken, aLastToken)) {
+         return;
+       }
+     }
++    if (mOverrides.Length() < kMaxOverrides) {
++      mOverrides.AppendElement(
++        OverrideEntry(aName, aValue, aFirstToken, aLastToken, inBase));
++      if (!inBase) {
++        ++mAddedCount;
++      }
++      return;
++    }
+   }
+ 
+   EnsureUnique();
+@@ -242,6 +415,13 @@
+ void
+ CSSVariableValues::Remove(const nsAString& aName)
+ {
++  if (!Has(aName)) {
++    return;
++  }
++
++  if (!mOverrides.IsEmpty()) {
++    MaterializeUnique();
++  }
+   if (!mInner) {
+     return;
+   }
+@@ -274,18 +454,23 @@
+ void
+ CSSVariableValues::CopyVariablesFrom(const CSSVariableValues& aOther)
+ {
+-  if (!aOther.mInner || aOther.mInner->mVariables.IsEmpty()) {
++  if (aOther.Count() == 0) {
+     return;
+   }
+-  if (!mInner || mInner->mVariables.IsEmpty()) {
++  if (Count() == 0) {
+     mInner = aOther.mInner;
++    mOverrides = aOther.mOverrides;
++    mAddedCount = aOther.mAddedCount;
+     return;
+   }
+-  const nsTArray<Variable>& otherVars = aOther.mInner->mVariables;
+-  size_t n = otherVars.Length();
+-  EnsureUnique(mInner->mVariables.Length() + n);
+-  for (size_t i = 0; i < n; i++) {
+-    const Variable& var = otherVars[i];
++  size_t otherBase = aOther.mInner ? aOther.mInner->mVariables.Length() : 0;
++  EnsureUnique(Count() + aOther.Count());
++  for (size_t i = 0; i < otherBase; ++i) {
++    const Variable& var = aOther.mInner->mVariables[i];
++    Put(var.mVariableName, var.mValue, var.mFirstToken, var.mLastToken);
++  }
++  for (size_t i = 0, n = aOther.mOverrides.Length(); i < n; ++i) {
++    const Variable& var = aOther.mOverrides[i].mVar;
+     Put(var.mVariableName, var.mValue, var.mFirstToken, var.mLastToken);
+   }
+ }
+@@ -293,15 +478,22 @@
+ void
+ CSSVariableValues::AddVariablesToResolver(CSSVariableResolver* aResolver) const
+ {
+-  if (!mInner) {
+-    return;
++  if (mInner) {
++    const nsTArray<Variable>& vars = mInner->mVariables;
++    for (size_t i = 0, n = vars.Length(); i < n; i++) {
++      aResolver->Put(vars[i].mVariableName,
++                     vars[i].mValue,
++                     vars[i].mFirstToken,
++                     vars[i].mLastToken,
++                     true);
++    }
+   }
+-  const nsTArray<Variable>& vars = mInner->mVariables;
+-  for (size_t i = 0, n = vars.Length(); i < n; i++) {
+-    aResolver->Put(vars[i].mVariableName,
+-                   vars[i].mValue,
+-                   vars[i].mFirstToken,
+-                   vars[i].mLastToken,
++  for (size_t i = 0, n = mOverrides.Length(); i < n; i++) {
++    const Variable& var = mOverrides[i].mVar;
++    aResolver->Put(var.mVariableName,
++                   var.mValue,
++                   var.mFirstToken,
++                   var.mLastToken,
+                    true);
+   }
+ }
+--- a/platform/xpcom/system/nsIXULRuntime.idl
++++ b/platform/xpcom/system/nsIXULRuntime.idl
+@@ -161,4 +161,9 @@
+    * primarily for automated testing purposes.
+    */
+   readonly attribute boolean windowsDLLBlocklistStatus;
++
++  /**
++   * OFC-Net W21 (e10s): True when remote content tabs are enabled at startup.
++   */
++  readonly attribute boolean browserTabsRemoteAutostart;
+ };
+--- a/platform/toolkit/xre/nsAppRunner.cpp
++++ b/platform/toolkit/xre/nsAppRunner.cpp
+@@ -873,6 +873,37 @@
+   return NS_OK;
+ }
+ 
++namespace mozilla {
++bool
++BrowserTabsRemoteAutostart()
++{
++  if (XRE_IsContentProcess()) {
++    return true;
++  }
++  const char* forceDisable = PR_GetEnv("MOZ_FORCE_DISABLE_E10S");
++  if (forceDisable && forceDisable[0] == '1') {
++    return false;
++  }
++  if (gSafeMode) {
++    return false;
++  }
++  static bool sChecked = false;
++  static bool sEnabled = false;
++  if (!sChecked) {
++    sChecked = true;
++    sEnabled = Preferences::GetBool("browser.tabs.remote.autostart", false);
++  }
++  return sEnabled;
++}
++} // namespace mozilla
++
++NS_IMETHODIMP
++nsXULAppInfo::GetBrowserTabsRemoteAutostart(bool* aResult)
++{
++  *aResult = mozilla::BrowserTabsRemoteAutostart();
++  return NS_OK;
++}
++
+ NS_IMETHODIMP
+ nsXULAppInfo::EnsureContentProcess()
+ {
+--- a/platform/embedding/components/windowwatcher/nsWindowWatcher.cpp
++++ b/platform/embedding/components/windowwatcher/nsWindowWatcher.cpp
+@@ -1818,6 +1818,17 @@
+   chromeFlags |= WinHasOption(aFeatures, "non-private", 0, &presenceFlag) ?
+     nsIWebBrowserChrome::CHROME_NON_PRIVATE_WINDOW : 0;
+ 
++  // OFC-Net W21 (e10s): Restore CHROME_REMOTE_WINDOW negotiation.
++  bool remote = mozilla::BrowserTabsRemoteAutostart();
++  if (remote) {
++    remote = !WinHasOption(aFeatures, "non-remote", 0, &presenceFlag);
++  } else {
++    remote = WinHasOption(aFeatures, "remote", 0, &presenceFlag);
++  }
++  if (remote) {
++    chromeFlags |= nsIWebBrowserChrome::CHROME_REMOTE_WINDOW;
++  }
++
+   // Check if it's a popup window
+   chromeFlags |= WinHasOption(aFeatures, "popup", 0, &presenceFlag) ?
+     nsIWebBrowserChrome::CHROME_WINDOW_POPUP : 0;
+--- a/platform/xpcom/threads/nsThread.cpp
++++ b/platform/xpcom/threads/nsThread.cpp
+@@ -59,6 +59,10 @@
+ #ifdef XP_MACOSX
+ #include <mach/mach.h>
+ #include <mach/thread_policy.h>
++#if defined(__ppc__) || defined(__POWERPC__)
++#include <unistd.h>
++#include "nsXULAppAPI.h"
++#endif
+ #endif
+ 
+ #ifdef MOZ_CANARY
+@@ -605,7 +609,12 @@
+   // Hint only (not hard core pinning); for dynamic zero-rebuild steering
+   // use ctypes thread_policy_set inside ofc_thermal_guard.py.
+   if (mIsMainThread == MAIN_THREAD) {
+-    SetThreadAffinity(0); // affinity_tag = 1
++    if (XRE_IsParentProcess()) {
++      SetThreadAffinity(0); // parent UI / #urlbar stays on affinity_tag = 1
++    } else {
++      // OFC-Net W21 (e10s): spread plugin-container PIDs across tags 2..4.
++      SetThreadAffinity(1 + (static_cast<uint32_t>(getpid()) % 3));
++    }
+   }
+ #endif
+ 
+--- a/platform/js/src/jit/osxppc/MacroAssembler-ppc.cpp
++++ b/platform/js/src/jit/osxppc/MacroAssembler-ppc.cpp
+@@ -3994,12 +3994,12 @@
+ 	uint32_t stackAdjust = 0;
+ 	ispew("vv -- callWithABI(void *, result) -- vv");
+ 
+-    if ((uint32_t)fun & 0xfc000000) { // won't fit in 26 bits
++    if ((uint32_t)fun & 0xfe000000) { // won't fit in 26 bits
+         x_li32(addressTempRegister, (uint32_t)fun);
+         x_mtctr(addressTempRegister); // Load CTR here to avoid nops later.
+     }
+     asMasm().callWithABIPre(&stackAdjust);
+-    if ((uint32_t)fun & 0xfc000000) { // won't fit in 26 bits
++    if ((uint32_t)fun & 0xfe000000) { // won't fit in 26 bits
+         bctr(LinkB);
+     } else {
+         _b((uint32_t)fun, AbsoluteBranch, LinkB);
+--- a/platform/js/src/jit/osxppc/Trampoline-ppc.cpp
++++ b/platform/js/src/jit/osxppc/Trampoline-ppc.cpp
+@@ -848,7 +848,7 @@
+     // a long call, load the address into CTR here because we will need both
+ 	// temp registers later, and the CPU can load it into cache at
+ 	// its leisure (G5 especially).
+-    if ((uint32_t)f.wrapped & 0xfc000000) { // won't fit in 26 bits
++    if ((uint32_t)f.wrapped & 0xfe000000) { // won't fit in 26 bits
+ 	    masm.x_li32(tempRegister, (uint32_t)f.wrapped);
+ 	    masm.x_mtctr(tempRegister);
+     }
+@@ -976,7 +976,7 @@
+     // Keep this sequence open-coded: argsBase lives in r12 above, and the
+     // argument move resolver in callWithABIPre still needs it.
+     masm.callWithABIPre(&stackAdjust);
+-    if ((uint32_t)f.wrapped & 0xfc000000) {
++    if ((uint32_t)f.wrapped & 0xfe000000) {
+         masm.x_li32(tempRegister, (uint32_t)f.wrapped);
+         masm.x_mtctr(tempRegister);
+         masm.bctr(Assembler::LinkB);
+--- a/basilisk/base/content/browser.js
++++ b/basilisk/base/content/browser.js
+@@ -891,10 +891,26 @@
+   window.QueryInterface(Ci.nsIDOMChromeWindow).browserDOMWindow =
+     new nsBrowserAccess();
+ 
++  gMultiProcessBrowser =
++    window.QueryInterface(Ci.nsIInterfaceRequestor)
++          .getInterface(Ci.nsIWebNavigation)
++          .QueryInterface(Ci.nsILoadContext)
++          .useRemoteTabs;
++
+   let initBrowser =
+     document.getAnonymousElementByAttribute(gBrowser, "anonid", "initialBrowser");
+ 
+-  gBrowser.updateBrowserRemoteness(initBrowser, false);
++  let initialRemote = gMultiProcessBrowser;
++  if (initialRemote && window.arguments && window.arguments[0]) {
++    try {
++      let firstArg = window.arguments[0];
++      if (typeof firstArg === "string" && firstArg.indexOf("|") === -1) {
++        initialRemote = E10SUtils.canLoadURIInProcess(
++          firstArg, Ci.nsIXULRuntime.PROCESS_TYPE_CONTENT);
++      }
++    } catch (ex) {}
++  }
++  gBrowser.updateBrowserRemoteness(initBrowser, initialRemote);
+ });
+ 
+ var gBrowserInit = {
+@@ -1307,6 +1323,19 @@
+     this.delayedStartupFinished = true;
+ 
+     Services.obs.notifyObservers(window, "browser-delayed-startup-finished", "");
++
++    // OFC-Net W21: Pre-warm UnifiedComplete & places.sqlite off critical startup path
++    // so the very first real keystroke in #urlbar opens the dropdown in < 50 ms.
++    window.setTimeout(() => {
++      try {
++        if (window.closed) return;
++        Cc["@mozilla.org/autocomplete/search;1?name=unifiedcomplete"]
++          .getService(Ci.nsIAutoCompleteSearch);
++        if (typeof PlacesUtils !== "undefined" && PlacesUtils.history) {
++          void PlacesUtils.history.hasHistoryEntries;
++        }
++      } catch (ex) {}
++    }, 900);
+   },
+ 
+   // Returns the URI(s) to load at startup.
+--- a/basilisk/base/content/tabbrowser.xml
++++ b/basilisk/base/content/tabbrowser.xml
+@@ -1814,7 +1814,7 @@
+         <parameter name="aBrowser"/>
+         <body>
+           <![CDATA[
+-            return this.updateBrowserRemoteness(aBrowser, false);
++            return this.updateBrowserRemoteness(aBrowser, gMultiProcessBrowser, null, true);
+           ]]>
+         </body>
+       </method>
+@@ -1824,7 +1824,12 @@
+         <parameter name="aURL"/>
+         <body>
+           <![CDATA[
+-            return this.updateBrowserRemoteness(aBrowser, false);
++            if (!gMultiProcessBrowser) {
++              return this.updateBrowserRemoteness(aBrowser, false);
++            }
++            let shouldBeRemote = E10SUtils.canLoadURIInProcess(
++              aURL, Ci.nsIXULRuntime.PROCESS_TYPE_CONTENT);
++            return this.updateBrowserRemoteness(aBrowser, shouldBeRemote);
+           ]]>
+         </body>
+       </method>
+@@ -1879,7 +1884,13 @@
+               return;
+             }
+ 
+-            let browser = this._createBrowser({isPreloadBrowser: true, remote: false});
++            let browser = this._createBrowser({
++              isPreloadBrowser: true,
++              remote: gMultiProcessBrowser &&
++                      E10SUtils.canLoadURIInProcess(
++                        BROWSER_NEW_TAB_URL,
++                        Ci.nsIXULRuntime.PROCESS_TYPE_CONTENT)
++            });
+             this._preloadedBrowser = browser;
+ 
+             let notificationbox = this.getNotificationBox(browser);
+@@ -2014,8 +2025,14 @@
+ 
+             if (!browser) {
+               // No preloaded browser found, create one.
++              let tabRemote = gMultiProcessBrowser &&
++                !(aParams && aParams.forceNotRemote) &&
++                !(aParams && aParams.opener) &&
++                (uriIsAboutBlank ||
++                 E10SUtils.canLoadURIInProcess(
++                   aURI, Ci.nsIXULRuntime.PROCESS_TYPE_CONTENT));
+               browser = this._createBrowser({permanentKey: aTab.permanentKey,
+-                                             remote: false,
++                                             remote: tabRemote,
+                                              uriIsAboutBlank: uriIsAboutBlank,
+                                              relatedBrowser: aParams.relatedBrowser,
+                                              opener: aParams.opener,
+--- a/basilisk/app/profile/basilisk.js
++++ b/basilisk/app/profile/basilisk.js
+@@ -1373,6 +1373,16 @@
+ // OFC-Net W18+: Built-in Pre-SSL Shield + Viewport-First defaults
+ pref("ofc.net.shield.enabled", true);
+ pref("ofc.net.viewport_first.enabled", true);
++
++// OFC-Net W21 (Tier 2): Quad-Core e10s multi-process content isolation
++// Flip browser.tabs.remote.autostart to false (or MOZ_FORCE_DISABLE_E10S=1) for instant rollback.
++pref("browser.tabs.remote.autostart", true);
++pref("dom.ipc.processCount", 3);
++pref("layers.offmainthreadcomposition.enabled", true);
++
++// OFC-Net W21: Modern TLS 1.2-1.3 default floor (blocks legacy TLS 1.0/1.1)
++pref("security.tls.version.min", 3);
++pref("security.tls.version.max", 4);
+ pref("layout.css.has-selector.enabled", false);
+ 
+ // OFC-Net W20: Instant cold-boot, zero visited-site/newtab stalls, fast #urlbar,
+--- a/basilisk/internaluserscripts/moz.build
++++ b/basilisk/internaluserscripts/moz.build
+@@ -29,7 +29,8 @@
+     'bundled-scripts/textdecoderstream-polyfill.user.js',
+     'bundled-scripts/textencoderstream-polyfill.user.js',
+     'bundled-scripts/transformstream-polyfill.user.js',
+-    'bundled-scripts/webauthn-microsoft-shim.user.js',
++    'bundled-scripts/video-offload.user.js',
+     'bundled-scripts/viewport-first-shield.user.js',
++    'bundled-scripts/webauthn-microsoft-shim.user.js',
+     'bundled-scripts/youtube-video-first.user.js',
+ ]
+--- a/basilisk/internaluserscripts/components/internaluserscripts.js
++++ b/basilisk/internaluserscripts/components/internaluserscripts.js
+@@ -455,6 +455,67 @@
+     }
+   },
+ 
++  _loadInternalScript: function (filename, contentWin) {
++    try {
++      let greFile = Services.dirsvc.get("GreD", Ci.nsIFile);
++      greFile.append("browser");
++      greFile.append("internal-userscripts");
++      greFile.append(filename);
++      if (greFile.exists()) {
++        Services.scriptloader.loadSubScript(Services.io.newFileURI(greFile).spec, contentWin);
++        return true;
++      }
++    } catch (e) {}
++    try {
++      Services.scriptloader.loadSubScript(
++        "chrome://internaluserscripts/content/bundled-scripts/" + filename,
++        contentWin
++      );
++      return true;
++    } catch (e) {}
++    return false;
++  },
++
++  _handleVidPlayParentMsg: function (message) {
++    try {
++      let data = message.data || {};
++      let reqId = String(data.id || "");
++      let target = String(data.target || "");
++      let replyMM = message.target;
++      if (!/^http:\/\/127\.0\.0\.1:4255\/play\?/.test(target)) {
++        if (replyMM) {
++          replyMM.sendAsyncMessage("OFCVidPlay:Reply", {
++            id: reqId, status: 400, ok: false, body: '{"error":"invalid_target"}'
++          });
++        }
++        return;
++      }
++      let xhr = Cc["@mozilla.org/xmlextras/xmlhttprequest;1"].createInstance(Ci.nsIXMLHttpRequest);
++      xhr.open("GET", target, true);
++      xhr.timeout = 40000;
++      let done = false;
++      let sendReply = function (status, ok, body) {
++        if (done) return;
++        done = true;
++        try {
++          if (replyMM) {
++            replyMM.sendAsyncMessage("OFCVidPlay:Reply", {
++              id: reqId, status: status, ok: ok, body: body || ""
++            });
++          }
++        } catch (e2) {}
++      };
++      xhr.onreadystatechange = function () {
++        if (xhr.readyState === 4) {
++          sendReply(xhr.status || 0, xhr.status === 200, String(xhr.responseText || ""));
++        }
++      };
++      xhr.ontimeout = function () { sendReply(504, false, '{"error":"bridge_timeout"}'); };
++      xhr.onerror = function () { sendReply(0, false, '{"error":"bridge_unreachable"}'); };
++      xhr.send(null);
++    } catch (e) {}
++  },
++
+   _startup: function () {
+     Services.obs.addObserver(this, "quit-application", false);
+     Services.prefs.addObserver(PREF_ENABLED, this, false);
+@@ -465,6 +526,8 @@
+     this._updateObserverState();
+     try {
+       if (Services.ppmm && !this._processScriptLoaded) {
++        this._vidPlayListener = (msg) => this._handleVidPlayParentMsg(msg);
++        Services.ppmm.addMessageListener("OFCVidPlay:Open", this._vidPlayListener);
+         Services.ppmm.loadProcessScript(PROCESS_SCRIPT_URI, true);
+         this._processScriptLoaded = true;
+       }
+@@ -497,6 +560,10 @@
+     } catch (e) {}
+     try {
+       if (Services.ppmm && this._processScriptLoaded) {
++        if (this._vidPlayListener) {
++          Services.ppmm.removeMessageListener("OFCVidPlay:Open", this._vidPlayListener);
++          this._vidPlayListener = null;
++        }
+         Services.ppmm.removeDelayedProcessScript(PROCESS_SCRIPT_URI);
+       }
+     } catch (e) {}
+@@ -773,26 +840,38 @@
+         vfEnabled = Services.prefs.getBoolPref(PREF_VIEWPORT_FIRST, true);
+       } catch (e) {}
+       if (vfEnabled) {
+-        try {
+-          let vsFile = Services.dirsvc.get("XCurProcD", Ci.nsIFile);
+-          vsFile.append("internal-userscripts");
+-          vsFile.append("viewport-first-shield.user.js");
+-          if (!vsFile.exists()) {
+-            vsFile = Services.dirsvc.get("CurProcD", Ci.nsIFile);
+-            vsFile.append("browser");
+-            vsFile.append("internal-userscripts");
+-            vsFile.append("viewport-first-shield.user.js");
+-          }
+-          if (vsFile.exists()) {
+-            let vsURI = Services.io.newFileURI(vsFile).spec;
+-            Services.scriptloader.loadSubScript(vsURI, contentWin);
+-          }
+-        } catch (e) {
+-          // ignore
+-        }
++        this._loadInternalScript("viewport-first-shield.user.js", contentWin);
+       }
+     }
+ 
++    // OFC-Net W21: Xray-safe crypto.randomUUID() polyfill (RFC 4122 v4).
++    if (docURI && (isHttps || docURI.schemeIs("http"))) {
++      try {
++        let c = contentWin.crypto;
++        if (c && typeof c.randomUUID !== "function" && typeof c.getRandomValues === "function") {
++          let uuidFn = Cu.exportFunction(function randomUUID() {
++            let bytes = new contentWin.Uint8Array(16);
++            c.getRandomValues(bytes);
++            bytes[6] = (bytes[6] & 0x0f) | 0x40;
++            bytes[8] = (bytes[8] & 0x3f) | 0x80;
++            let hex = "";
++            for (let i = 0; i < 16; i++) {
++              let b = bytes[i].toString(16);
++              hex += b.length === 1 ? "0" + b : b;
++              if (i === 3 || i === 5 || i === 7 || i === 9) hex += "-";
++            }
++            return hex;
++          }, contentWin);
++          Object.defineProperty(c, "randomUUID", {
++            value: uuidFn,
++            writable: true,
++            enumerable: true,
++            configurable: true
++          });
++        }
++      } catch (e) {}
++    }
++
+     // OFC-Net Wave 16/17: chrome-privileged relay for http://127.0.0.1:4255/play
+     // Bypasses site CSP (connect-src), CORS, and mixed-active-content cleanly.
+ 
+@@ -848,6 +927,19 @@
+                 reply(504, false, '{"error":"bridge_timeout"}');
+               };
+               xhr.onerror = function () {
++                if (Services.appinfo.processType === Ci.nsIXULRuntime.PROCESS_TYPE_CONTENT && Services.cpmm) {
++                  try {
++                    let onReply = function (msg) {
++                      let d = msg.data || {};
++                      if (String(d.id || "") !== reqId) return;
++                      try { Services.cpmm.removeMessageListener("OFCVidPlay:Reply", onReply); } catch (er) {}
++                      reply(d.status || 0, !!d.ok, String(d.body || ""));
++                    };
++                    Services.cpmm.addMessageListener("OFCVidPlay:Reply", onReply);
++                    Services.cpmm.sendAsyncMessage("OFCVidPlay:Open", { id: reqId, target: target });
++                    return;
++                  } catch (ec) {}
++                }
+                 reply(0, false, '{"error":"bridge_unreachable"}');
+               };
+               xhr.send(null);
+@@ -862,43 +954,11 @@
+     }
+ 
+     if (isHttps && matchesDomainList(docHost, ["youtube.com"])) {
+-      try {
+-        let vfFile = Services.dirsvc.get("XCurProcD", Ci.nsIFile);
+-        vfFile.append("internal-userscripts");
+-        vfFile.append("youtube-video-first.user.js");
+-        if (!vfFile.exists()) {
+-          vfFile = Services.dirsvc.get("CurProcD", Ci.nsIFile);
+-          vfFile.append("browser");
+-          vfFile.append("internal-userscripts");
+-          vfFile.append("youtube-video-first.user.js");
+-        }
+-        if (vfFile.exists()) {
+-          let vfURI = Services.io.newFileURI(vfFile).spec;
+-          Services.scriptloader.loadSubScript(vfURI, contentWin);
+-        }
+-      } catch (e) {
+-        // ignore
+-      }
++      this._loadInternalScript("youtube-video-first.user.js", contentWin);
+     }
+ 
+     if (isTopWindow && docURI && (isHttps || docURI.schemeIs("http"))) {
+-      try {
+-        let voFile = Services.dirsvc.get("XCurProcD", Ci.nsIFile);
+-        voFile.append("internal-userscripts");
+-        voFile.append("video-offload.user.js");
+-        if (!voFile.exists()) {
+-          voFile = Services.dirsvc.get("CurProcD", Ci.nsIFile);
+-          voFile.append("browser");
+-          voFile.append("internal-userscripts");
+-          voFile.append("video-offload.user.js");
+-        }
+-        if (voFile.exists()) {
+-          let voURI = Services.io.newFileURI(voFile).spec;
+-          Services.scriptloader.loadSubScript(voURI, contentWin);
+-        }
+-      } catch (e) {
+-        // ignore
+-      }
++      this._loadInternalScript("video-offload.user.js", contentWin);
+     }
+   },
+ };
+--- a/basilisk/internaluserscripts/bundled-scripts/viewport-first-shield.user.js
++++ b/basilisk/internaluserscripts/bundled-scripts/viewport-first-shield.user.js
+@@ -4,7 +4,7 @@
+ //               zone folding, beforescriptexecute bloat deferral, IO rootMargin
+ //               clamp, below-the-fold image/iframe defer, and safe no-op stubs
+ //               for aborted ad/paywall/CMP scripts.
+-// @version      1.1.0
++// @version      1.2.0
+ // ==/UserScript==
+ 
+ (function () {
+@@ -228,6 +228,35 @@
+         }
+       }, 0);
+     }
++    // OFC-Net W21: CNN desktop horizontal navbar (US/World/Politics/...) measures
++    // container width via resize listener; fire synthetic resize + unhide desktop links.
++    if (isCnn && !isCnnVideoPage) {
++      window.setTimeout(function () {
++        try {
++          var nav = document.querySelector(".header__nav-container, header nav");
++          if (nav && nav.querySelectorAll) {
++            var links = nav.querySelectorAll(".header__nav-item, .header__nav-item-link");
++            for (var k = 0; k < links.length; k++) {
++              var el = links[k];
++              if (el.getAttribute && el.getAttribute("data-hidden") === "true") {
++                el.setAttribute("data-hidden", "false");
++              }
++              if (el.style && el.style.display === "none") {
++                el.style.display = "";
++              }
++            }
++          }
++          var revt = null;
++          try {
++            revt = document.createEvent("Event");
++            revt.initEvent("resize", false, false);
++          } catch (er0) {
++            revt = new Event("resize");
++          }
++          window.dispatchEvent(revt);
++        } catch (er1) {}
++      }, 80);
++    }
+   }
+ 
+   function scheduleDeferredReplay() {

@@ -1,0 +1,81 @@
+--- a/layout/style/nsCSSRuleUtils.cpp
++++ b/layout/style/nsCSSRuleUtils.cpp
+@@ -760,12 +760,24 @@
+     const bool isCaseSensitive =
+       aTreeMatchContext.mCompatMode != eCompatibility_NavQuirks;
+ 
+-    while (classList) {
+-      if (!elementClasses->Contains(
+-            classList->mAtom, isCaseSensitive ? eCaseMatters : eIgnoreCase)) {
+-        return false;
++    // OFC-Net WP-4I: Inline single-class eAtom fast-path to bypass
++    // out-of-line nsAttrValue::Contains() on the common case.
++    if (isCaseSensitive && elementClasses->Type() == nsAttrValue::eAtom) {
++      nsIAtom* singleClass = elementClasses->GetAtomValue();
++      do {
++        if (classList->mAtom != singleClass) {
++          return false;
++        }
++        classList = classList->mNext;
++      } while (classList);
++    } else {
++      while (classList) {
++        if (!elementClasses->Contains(
++              classList->mAtom, isCaseSensitive ? eCaseMatters : eIgnoreCase)) {
++          return false;
++        }
++        classList = classList->mNext;
+       }
+-      classList = classList->mNext;
+     }
+   }
+ 
+--- a/js/src/vm/JSONParser.cpp
++++ b/js/src/vm/JSONParser.cpp
+@@ -128,24 +128,29 @@
+      * string directly from the source text.
+      */
+     CharPtr start = current;
++    // OFC-Net WP-4I: Single-branch fast skip for normal chars (c > '\\',
++    // since 0x00..0x1F < '"' (0x22) < '\\' (0x5C)) for both Latin1 & char16_t.
+     for (; current < end; current++) {
+-        if (*current == '"') {
+-            size_t length = current - start;
+-            current++;
+-            JSFlatString* str = (ST == JSONParser::PropertyName)
+-                                ? AtomizeChars(cx, start.get(), length)
+-                                : NewStringCopyN<CanGC>(cx, start.get(), length);
+-            if (!str)
+-                return token(OOM);
+-            return stringToken(str);
+-        }
+-
+-        if (*current == '\\')
+-            break;
+-
+-        if (*current <= 0x001F) {
+-            error("bad control character in string literal");
+-            return token(Error);
++        CharT c = *current;
++        if (MOZ_UNLIKELY(c <= '\\')) {
++            if (c == '"') {
++                size_t length = current - start;
++                current++;
++                JSFlatString* str = (ST == JSONParser::PropertyName)
++                                    ? AtomizeChars(cx, start.get(), length)
++                                    : NewStringCopyN<CanGC>(cx, start.get(), length);
++                if (!str)
++                    return token(OOM);
++                return stringToken(str);
++            }
++
++            if (c == '\\')
++                break;
++
++            if (c <= 0x001F) {
++                error("bad control character in string literal");
++                return token(Error);
++            }
+         }
+     }
+ 

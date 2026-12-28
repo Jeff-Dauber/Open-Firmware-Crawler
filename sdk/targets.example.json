@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "default_target": "quad-g5",
+  "dynamic_pool": {
+    "subnet": "192.168.10.0/24",
+    "server_ip": "192.168.10.100",
+    "start": "192.168.10.220",
+    "end": "192.168.10.240"
+  },
+  "apple_ouis": [
+    "00:14:51",
+    "00:0a:95",
+    "00:0d:93",
+    "00:11:24",
+    "00:16:cb",
+    "00:17:f2"
+  ],
+  "targets": {
+    "quad-g5": {
+      "label": "Power Mac G5 Quad",
+      "model": "PowerMac11,2",
+      "serial": "EXAMPLE_QUAD_SERIAL",
+      "bootrom": "5.2.7f1",
+      "mac": "00:00:00:00:00:01",
+      "ip": "192.168.10.200",
+      "udp_port": 4242,
+      "ssh_port": 22,
+      "ssh_user": "admin",
+      "capabilities": {
+        "controller": "smu",
+        "satn": true,
+        "lcs": true,
+        "spdif_optical": true,
+        "pcie": true,
+        "max_air_fan_ids": [0, 1, 2, 3, 4, 5, 8],
+        "pump_ids": [6, 7]
+      }
+    },
+    "imac-g5-isight": {
+      "label": "iMac G5 20\" iSight",
+      "model": "PowerMac12,1",
+      "serial": "EXAMPLE_IMAC_SERIAL",
+      "bootrom": "5.2.6f1",
+      "mac": "00:00:00:00:00:02",
+      "ip": "192.168.10.201",
+      "udp_port": 4242,
+      "ssh_port": 22,
+      "ssh_user": "admin",
+      "capabilities": {
+        "controller": "smu",
+        "satn": false,
+        "lcs": false,
+        "spdif_optical": false,
+        "pcie": true,
+        "max_air_fan_ids": [0, 1, 2],
+        "pump_ids": []
+      }
+    },
+    "imac-g4-20": {
+      "label": "iMac G4 20\" USB 2.0",
+      "model": "PowerMac6,3",
+      "serial": "EXAMPLE_G4_SERIAL",
+      "bootrom": "4.7.8f1",
+      "mac": "00:00:00:00:00:03",
+      "ip": "192.168.10.202",
+      "udp_port": 4242,
+      "ssh_port": 22,
+      "ssh_user": "admin",
+      "capabilities": {
+        "controller": "pmu",
+        "satn": false,
+        "lcs": false,
+        "spdif_optical": false,
+        "pcie": false,
+        "max_air_fan_ids": [],
+        "pump_ids": []
+      }
+    }
+  }
+}

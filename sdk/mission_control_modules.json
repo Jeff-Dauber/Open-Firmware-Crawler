@@ -1,0 +1,343 @@
+{
+  "schema_version": 2,
+  "bundle_version": "2.4.0",
+  "release": "10.8.5 OFC (v2 RC1)",
+  "build_tag": "12F45-OFC2-RC1",
+  "modules": [
+    {
+      "id": "provision_netboot",
+      "name": "Provision & NetBoot",
+      "description": "Single-cable NetBoot server, 10.8.5-OFC1 installer, and stock boot restore.",
+      "scripts": [
+        "live_session/ofc_headless_netboot.py",
+        "live_session/ofc_single_cable_installer.py",
+        "live_session/ofc_ml_10_8_5_ofc1_provisioner.py",
+        "live_session/boot_quad_ml_10_8_5_ofc1.py",
+        "live_session/restore_quad_osx_boot.py"
+      ],
+      "items": [
+        {
+          "path": "live_session/ofc_headless_netboot.py",
+          "title": "Headless NetBoot Server (DHCP/BSDP/TFTP)",
+          "version": "v2.2",
+          "summary": "Serves single-cable NetBoot/TFTP images directly to PowerPC Macs over Ethernet (:67/:69).",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/ofc_single_cable_installer.py",
+          "title": "Single-Cable 10.8.5-OFC1 Installer",
+          "version": "v2.1",
+          "summary": "Orchestrates end-to-end automated provisioning of 10.8.5-OFC1 over one Ethernet cable.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/ofc_ml_10_8_5_ofc1_provisioner.py",
+          "title": "10.8.5-OFC1 Target Provisioner",
+          "version": "v2.0",
+          "summary": "Applies post-install kernel, kext, thermal guard, and userspace overlays on target G5.",
+          "role": "advanced"
+        },
+        {
+          "path": "live_session/boot_quad_ml_10_8_5_ofc1.py",
+          "title": "Quad G5 10.8.5-OFC1 Boot Helper",
+          "version": "v2.0",
+          "summary": "Stages boot-args and triggers an OFC-Link/OF boot into 10.8.5-OFC1 on PowerMac11,2.",
+          "role": "advanced"
+        },
+        {
+          "path": "live_session/restore_quad_osx_boot.py",
+          "title": "Stock OS X Boot Restore Utility",
+          "version": "v2.0",
+          "summary": "Reverts NVRAM boot-device and restores the stock Mac OS X startup configuration.",
+          "role": "primary"
+        }
+      ]
+    },
+    {
+      "id": "community_dmg",
+      "name": "Community DMG Builder",
+      "description": "Build sanitized, checksummed UDZO release DMGs and run OS X housekeeping.",
+      "scripts": [
+        "live_session/build_ofc_ml_10_8_5_community_dmg.py",
+        "tools/ofc_10_8_5_housekeeping.sh"
+      ],
+      "items": [
+        {
+          "path": "live_session/build_ofc_ml_10_8_5_community_dmg.py",
+          "title": "Community Release UDZO DMG Builder",
+          "version": "v2.1",
+          "summary": "Packages a sanitized, SHA-256 checksummed 10.8.5-OFC1 UDZO image for distribution.",
+          "role": "primary"
+        },
+        {
+          "path": "tools/ofc_10_8_5_housekeeping.sh",
+          "title": "OS X 10.8.5 Target Housekeeping Script",
+          "version": "v2.0",
+          "summary": "Prunes temp logs/caches and validates permissions and launchd services on target.",
+          "role": "advanced"
+        }
+      ]
+    },
+    {
+      "id": "bios_manager",
+      "name": "OFC-BIOS Manager",
+      "description": "Stage, audit, inspect, and configure OFC-BIOS v2 toggles, boot defaults, and LAN IPs.",
+      "scripts": [
+        "live_session/stage_and_verify_ofc_bios_v2.py",
+        "live_session/audit_ofc_bios_v2_suite.py",
+        "live_session/ofc_bios_host_inspector.py",
+        "live_session/test_bios_v2_1_multi_mac_dt_sim.py"
+      ],
+      "items": [
+        {
+          "path": "live_session/stage_and_verify_ofc_bios_v2.py",
+          "title": "OFC-BIOS v2 Stager & Verifier",
+          "version": "v2.2",
+          "summary": "Deploys OFC-BIOS v2 Forth images and verifies live checksums and NVRAM toggles.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/audit_ofc_bios_v2_suite.py",
+          "title": "OFC-BIOS v2 Suite Auditor",
+          "version": "v2.1",
+          "summary": "Runs static and runtime sanity checks across the OFC-BIOS v2 module set.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/ofc_bios_host_inspector.py",
+          "title": "OFC-BIOS Host-Side Image Inspector",
+          "version": "v2.0",
+          "summary": "Inspects staged OFC-BIOS boot configs, default entries, and static LAN settings offline.",
+          "role": "advanced"
+        },
+        {
+          "path": "live_session/test_bios_v2_1_multi_mac_dt_sim.py",
+          "title": "Multi-Mac DeviceTree Simulator (v2.1)",
+          "version": "v2.1",
+          "summary": "Simulates OFC-BIOS v2.1 across captured PowerMac/iMac DeviceTrees for regression testing.",
+          "role": "advanced"
+        }
+      ]
+    },
+    {
+      "id": "rom_ripper",
+      "name": "Firmware & ROM Ripper",
+      "description": "Safe read-only BootROM, NVM, and Device Tree dumping (PowerMac G5, iMac G5, iMac G4 prep).",
+      "scripts": [
+        "live_session/g5_live_rip.py",
+        "live_session/g5_rip_all_nvm.py",
+        "live_session/of_romtool.py",
+        "live_session/of_fcode_tool.py",
+        "live_session/ofc_link.py"
+      ],
+      "items": [
+        {
+          "path": "live_session/g5_live_rip.py",
+          "title": "BootROM + OF RAM + DeviceTree Live Ripper",
+          "version": "v2.2",
+          "summary": "Dumps 1 MB BootROM flash, 2 MB live Open Firmware RAM dictionary, and full DeviceTree JSONL over OFC-Link/SSH.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/g5_rip_all_nvm.py",
+          "title": "Board-Wide NVM & Sensor EEPROM Ripper",
+          "version": "v2.1",
+          "summary": "Dumps non-BootROM chips: SMU M16C 64 KB flash, GPU FCode ROM BAR, Broadcom SPROM, DDR2 SPD ROMs, RTC NVSRAM, and display EDID.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/of_romtool.py",
+          "title": "Offline BootROM Image Unpacker & Parcel Inspector",
+          "version": "v2.1",
+          "summary": "Host-side parser: unpacks a captured 1 MB bootrom.bin into compressed parcels, headers, and checksums.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/of_fcode_tool.py",
+          "title": "PCI/GPU Option-ROM FCode Decompiler",
+          "version": "v2.0",
+          "summary": "Tokenizer/detokenizer for IEEE 1275 FCode option ROMs from PCIe/AGP cards.",
+          "role": "advanced"
+        },
+        {
+          "path": "live_session/ofc_link.py",
+          "title": "OFC-Link UDP :4242 CLI & Bare-Metal Bootstrap Ripper",
+          "version": "v2.2",
+          "summary": "Low-level UDP :4242 client (ping, Forth eval, reboot, and pre-OS rip-rom).",
+          "role": "advanced"
+        }
+      ]
+    },
+    {
+      "id": "health_diag",
+      "name": "Health, Thermal & Debug",
+      "description": "LCS/thermal health suite, Mach/KDP debuggers, core browser, and opt-in bug bundle collector.",
+      "scripts": [
+        "live_session/ofc_quad_lcs_health_suite.py",
+        "live_session/ofc_mach_debugger.py",
+        "live_session/ofc_fast_mach_hist.py",
+        "live_session/ofc_kdp_debugger.py",
+        "live_session/ofc_coredump_browser.py",
+        "live_session/ofc_bugreport.py",
+        "tools/ofc_optical_loopback.c",
+        "tools/test_ofc_optical_loopback.py"
+      ],
+      "items": [
+        {
+          "path": "live_session/ofc_quad_lcs_health_suite.py",
+          "title": "G5 LCS & Thermal Health Suite",
+          "version": "v2.2",
+          "summary": "Audits 0/1/2-pump LCS telemetry, diode temps, fan curves, and thermal guard history.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/ofc_mach_debugger.py",
+          "title": "Mach Remote Process Debugger",
+          "version": "v2.2",
+          "summary": "Interactive live task/thread/register/symbol debugger over SSH for PPC32 targets.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/ofc_fast_mach_hist.py",
+          "title": "Fast Mach Flamegraph & Hot-Symbol Sampler",
+          "version": "v2.1",
+          "summary": "Single-process ctypes sampler emitting folded stacks and top SRR0/LR symbols with zero SIGBUS risk.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/ofc_kdp_debugger.py",
+          "title": "KDP Kernel Debugger Console",
+          "version": "v2.0",
+          "summary": "Attaches to Darwin/XNU KDP over UDP to inspect kernel panics, tasks, and backtraces.",
+          "role": "advanced"
+        },
+        {
+          "path": "live_session/ofc_coredump_browser.py",
+          "title": "Core Dump & Crash Report Browser",
+          "version": "v2.0",
+          "summary": "Lists and parses PPC32 Mach-O core dumps and CrashReporter logs from target.",
+          "role": "advanced"
+        },
+        {
+          "path": "live_session/ofc_bugreport.py",
+          "title": "Opt-In Bug Report Bundle Collector (RC2 Stub)",
+          "version": "v2.0.0-stub",
+          "summary": "Local diagnostic collector stub; upload backend deferred to RC2.",
+          "role": "advanced"
+        },
+        {
+          "path": "tools/ofc_optical_loopback.c",
+          "title": "Optical S/PDIF Loopback & A/V Sync Diagnostic (PPC32)",
+          "version": "v1.0.0",
+          "summary": "Native CoreAudio S/PDIF loopback tester, ~78 Hz flash-pip A/V sync analyzer, passive continuity monitor, and 64x36 screen-hash tool.",
+          "role": "primary"
+        },
+        {
+          "path": "tools/test_ofc_optical_loopback.py",
+          "title": "Optical S/PDIF Loopback Test Suite",
+          "version": "v1.0.0",
+          "summary": "Validates ofc_optical_loopback CLI --help, --probe JSON schema, and offline diagnostic fixtures.",
+          "role": "advanced"
+        }
+      ]
+    },
+    {
+      "id": "tls_wifi_browser",
+      "name": "TLS, Wi-Fi & Browser",
+      "description": "BCM43xx Wi-Fi & CA doctor, target-side TLS 1.3 proxy, and OFC-Net TLS regression matrix.",
+      "scripts": [
+        "live_session/ofc_ml_10_8_5_wifi_and_tls_doctor.py",
+        "live_session/ofc_tls_proxy_daemon.py",
+        "live_session/ofc_tls_local_ca.py",
+        "tools/test_ofc_net_tls_matrix.py"
+      ],
+      "items": [
+        {
+          "path": "live_session/ofc_ml_10_8_5_wifi_and_tls_doctor.py",
+          "title": "BCM43xx Wi-Fi & TLS/CA Health Doctor",
+          "version": "v2.1",
+          "summary": "Diagnoses AirPort firmware, trust store roots, and live HTTPS connectivity on 10.8.5.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/ofc_tls_proxy_daemon.py",
+          "title": "TLS 1.3 Local Termination Proxy Daemon",
+          "version": "v2.1",
+          "summary": "Runs the :8443 TLS 1.3 proxy bridging legacy PPC32 apps to modern HTTPS endpoints.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/ofc_tls_local_ca.py",
+          "title": "Local Root CA Generator & Trust Helper",
+          "version": "v2.0",
+          "summary": "Generates and installs local CA certificates for the OFC TLS proxy.",
+          "role": "advanced"
+        },
+        {
+          "path": "tools/test_ofc_net_tls_matrix.py",
+          "title": "OFC-Net TLS Regression Test Matrix",
+          "version": "v2.0",
+          "summary": "Tests OFC-Net/NSS cipher suites, TLS 1.2/1.3 handshakes, and real-world HTTPS sites.",
+          "role": "advanced"
+        }
+      ]
+    },
+    {
+      "id": "cross_toolchain",
+      "name": "Cross-Toolchain (Opt-in)",
+      "description": "WSL2 PPC32 GCC 12.4.0 cross-compiler, MacPorts staging, and developer bundle packager.",
+      "scripts": [
+        "live_session/build_ofc_developer_bundle.py",
+        "live_session/stage_macports_ppc_binary_pkgs.py",
+        "live_session/stage_ppc_devtools_and_kext_sdk.py",
+        "tools/cross_ppc_wsl/01_setup_wsl_prereqs.sh",
+        "tools/cross_ppc_wsl/02_pull_target_sysroot.sh",
+        "tools/cross_ppc_wsl/03_build_cctools_and_gcc.sh"
+      ],
+      "items": [
+        {
+          "path": "live_session/build_ofc_developer_bundle.py",
+          "title": "OFC Developer Bundle Packager",
+          "version": "v2.0",
+          "summary": "Bundles cross-built headers, SDK metadata, and helper scripts for external contributors.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/stage_macports_ppc_binary_pkgs.py",
+          "title": "MacPorts PPC32 Binary Package Stager",
+          "version": "v2.0",
+          "summary": "Stages prebuilt PPC32 MacPorts archives onto target without compiling from source.",
+          "role": "primary"
+        },
+        {
+          "path": "live_session/stage_ppc_devtools_and_kext_sdk.py",
+          "title": "PPC32 DevTools & Kext SDK Stager",
+          "version": "v2.0",
+          "summary": "Installs Darwin PPC32 headers, frameworks, and kext SDK stubs for cross-compilation.",
+          "role": "advanced"
+        },
+        {
+          "path": "tools/cross_ppc_wsl/01_setup_wsl_prereqs.sh",
+          "title": "WSL2 Cross-Build Prerequisites (Step 1/3)",
+          "version": "v2.0",
+          "summary": "Installs host build tools required in WSL2 Ubuntu for cctools and GCC 12.4.0.",
+          "role": "advanced"
+        },
+        {
+          "path": "tools/cross_ppc_wsl/02_pull_target_sysroot.sh",
+          "title": "Target Sysroot Puller (Step 2/3)",
+          "version": "v2.0",
+          "summary": "Syncs headers and stub libraries from target G5 (default auto-discovered / configured IP) into WSL2 sysroot.",
+          "role": "advanced"
+        },
+        {
+          "path": "tools/cross_ppc_wsl/03_build_cctools_and_gcc.sh",
+          "title": "cctools & GCC 12.4.0 Builder (Step 3/3)",
+          "version": "v2.0",
+          "summary": "Compiles powerpc-apple-darwin10 binutils/cctools and GCC 12.4.0 cross-compiler.",
+          "role": "advanced"
+        }
+      ]
+    }
+  ]
+}

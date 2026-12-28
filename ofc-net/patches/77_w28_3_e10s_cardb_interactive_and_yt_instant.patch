@@ -1,0 +1,75 @@
+# OFC-Net v2.28.3+: e10s multi-process on multi-core G5 + /pagead/ YouTube filter + v2.29.0 MWEB iPad UA defaults
+--- /root/ofc_net_build_src/basilisk/app/profile/basilisk.js.pre_v2283_bak	2026-12-26 22:36:00.312863999 -0800
++++ /root/ofc_net_build_src/basilisk/app/profile/basilisk.js	2026-12-27 00:46:43.979016096 -0800
+@@ -1254,7 +1254,7 @@
+ // We leave it here set to false to reset users' defaults and allow
+ // us to change everybody to true in the future, when desired.
+ pref("browser.tabs.remote.autostart.1", false);
+-pref("browser.tabs.remote.autostart.2", false);
++pref("browser.tabs.remote.autostart.2", true);
+ #endif
+ 
+ // Enable e10s add-on interposition by default.
+@@ -1380,8 +1380,8 @@
+ 
+ // OFC-Net W21 (Tier 2): Quad-Core e10s multi-process content isolation
+ // Flip browser.tabs.remote.autostart to false (or MOZ_FORCE_DISABLE_E10S=1) for instant rollback.
+-pref("browser.tabs.remote.autostart", false);
+-pref("dom.ipc.processCount", 1);
++pref("browser.tabs.remote.autostart", true);
++pref("dom.ipc.processCount", 2);
+ pref("layers.offmainthreadcomposition.enabled", true);
+ 
+ // OFC-Net W21: Modern TLS 1.2-1.3 default floor (blocks legacy TLS 1.0/1.1)
+@@ -1418,9 +1418,12 @@
+ pref("media.preload.auto", 2); // PRELOAD_ATTR_METADATA
+ pref("dom.webcomponents.enabled", true);
+ pref("webgl.disabled", true);
++pref("javascript.options.main_thread_stack_quota_cap", 2097152);
+ 
+ // OFC-Net v2.28.2 G5 -O3 Parity+ defaults
+-pref("ofc.net.version", "2.28.2");
++pref("ofc.net.version", "2.29.0");
++pref("dom.script_loader.bytecode_cache.enabled", true);
++pref("dom.script_loader.bytecode_cache.strategy", -1);
+ pref("toolkit.storage.synchronous", 0);
+ pref("gfx.font_rendering.graphite.enabled", false);
+ pref("extensions.autoDisableScopes", 0);
+@@ -1428,3 +1431,9 @@
+ pref("extensions.e10sBlocksEnabling", false);
+ pref("media.webm.enabled", false);
+ pref("media.mediasource.webm.enabled", false);
++
++// OFC-Net v2.29.0: Use PowerFox iPad Safari UA on YouTube so MWEB serves
++// lightweight UI + direct progressive itag=18 H.264+AAC MP4 (no SABR 62s cliff).
++pref("general.useragent.override.youtube.com", "Mozilla/5.0 (iPad; CPU OS 18_7_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1");
++pref("general.useragent.override.www.youtube.com", "Mozilla/5.0 (iPad; CPU OS 18_7_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1");
++pref("general.useragent.override.m.youtube.com", "Mozilla/5.0 (iPad; CPU OS 18_7_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1");
+
+--- /root/ofc_net_build_src/platform/netwerk/protocol/http/nsHttpChannel.cpp.pre_v2283_bak	2026-12-26 22:36:00.316863998 -0800
++++ /root/ofc_net_build_src/platform/netwerk/protocol/http/nsHttpChannel.cpp	2026-12-27 00:30:05.353281558 -0800
+@@ -388,6 +388,15 @@
+     return memcmp(s.BeginReading(), prefix, plen) == 0;
+ }
+ 
++static bool OfcIsYtTelemetryOrAd(const nsACString& lhost, const nsACString& lowerRawPath) {
++    if (lhost.EqualsLiteral("youtube.com") || OfcAsciiEndsWith(lhost, ".youtube.com")) {
++        if (OfcAsciiStartsWith(lowerRawPath, "/pagead/")) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ static bool OfcIsPathTracker(const char* path, size_t len) {
+     static const char* const kTokens[] = {
+         "/ads", "/pixel", "/beacon", "/telemetry", "/collect", "/metrics"
+@@ -6435,6 +6444,8 @@
+                             lhost.EqualsLiteral("m.stripe.network") ||
+                             (lhost.EqualsLiteral("accounts.google.com") && OfcAsciiStartsWith(lowerRawPath, "/gsi/")))) {
+                     ofcBlocked = true;
++                } else if (OfcIsYtTelemetryOrAd(lhost, lowerRawPath)) {
++                    ofcBlocked = true;
+                 } else if (OfcHostBlocked(lhost.get())) {
+                     ofcBlocked = true;
+                 } else if (!OfcBinarySearch(kOfcAllowExact, kOfcAllowExactLen, lhost.get()) &&

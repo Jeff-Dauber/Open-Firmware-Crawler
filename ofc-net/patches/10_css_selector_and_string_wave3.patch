@@ -1,0 +1,84 @@
+--- a/layout/style/CSSVariableResolver.cpp
++++ b/layout/style/CSSVariableResolver.cpp
+@@ -188,6 +188,19 @@
+   // which will initially be empty.
+   MOZ_ASSERT(aInherited);
+   MOZ_ASSERT(aSpecified);
++
++  // OFC-Net WP-4C: When this element specifies zero custom properties,
++  // skip the resolver hash table, mSeenGen allocation, Tarjan cycle pass,
++  // and redundant per-variable Put() calls entirely.
++  if (aSpecified->Count() == 0) {
++    if (mOutput != aInherited) {
++      *mOutput = *aInherited;
++    }
++#ifdef DEBUG
++    mResolved = true;
++#endif
++    return;
++  }
+ 
+   // OFC-Net: pre-size variable arrays to avoid repeated reallocs on large
+   // inherited custom-property sets (e.g. modern CNN/Reddit Shadow DOM trees).
+--- a/layout/style/CSSVariableValues.cpp
++++ b/layout/style/CSSVariableValues.cpp
+@@ -59,8 +59,11 @@
+     const Variable& sameIdxOther = aOther.mVariables[thisIndex];
+     // Fast path: inherited CSSVariableValues almost always share insertion order,
+     // avoiding expensive UTF-16 s_HashKey hashing on every comparison.
+-    if (thisVar.mVariableName.Equals(sameIdxOther.mVariableName)) {
+-      if (thisVar.mValue.Length() != sameIdxOther.mValue.Length() ||
++    if (thisVar.mVariableName.Length() == sameIdxOther.mVariableName.Length() &&
++        thisVar.mVariableName.Equals(sameIdxOther.mVariableName)) {
++      if (thisVar.mFirstToken != sameIdxOther.mFirstToken ||
++          thisVar.mLastToken != sameIdxOther.mLastToken ||
++          thisVar.mValue.Length() != sameIdxOther.mValue.Length() ||
+           !thisVar.mValue.Equals(sameIdxOther.mValue)) {
+         return false;
+       }
+@@ -71,8 +74,11 @@
+     if (!aOther.mVariableIDs.Get(thisVar.mVariableName, &otherIndex)) {
+       return false;
+     }
+-    const nsString& otherValue = aOther.mVariables[otherIndex].mValue;
+-    if (!thisVar.mValue.Equals(otherValue)) {
++    const Variable& otherVar = aOther.mVariables[otherIndex];
++    if (thisVar.mFirstToken != otherVar.mFirstToken ||
++        thisVar.mLastToken != otherVar.mLastToken ||
++        thisVar.mValue.Length() != otherVar.mValue.Length() ||
++        !thisVar.mValue.Equals(otherVar.mValue)) {
+       return false;
+     }
+   }
+--- a/layout/style/nsCSSRuleUtils.cpp
++++ b/layout/style/nsCSSRuleUtils.cpp
+@@ -1741,10 +1741,14 @@
+   // anchor's descendants, or in following sibling subtrees, back to a subtree
+   // that contains the anchor.
+   if (aTreeMatchContext.mForStyling) {
+-    aAnchor->SetProperty(nsGkAtoms::hasSelectorDependency,
+-                         reinterpret_cast<void*>(1));
++    // OFC-Net WP-4C: Guard SetProperty so repeated :has() checks do not
++    // churn the DOM property table once marked.
++    if (!aAnchor->GetProperty(nsGkAtoms::hasSelectorDependency)) {
++      aAnchor->SetProperty(nsGkAtoms::hasSelectorDependency,
++                           reinterpret_cast<void*>(1));
++    }
+     nsIContent* parent = aAnchor->GetParent();
+-    if (parent) {
++    if (parent && !parent->GetProperty(nsGkAtoms::hasSelectorDependency)) {
+       parent->SetProperty(nsGkAtoms::hasSelectorDependency,
+                           reinterpret_cast<void*>(1));
+     }
+@@ -1804,6 +1808,11 @@
+         }
+         [[fallthrough]];
+       case char16_t(' '):
++        // OFC-Net WP-4C: Leaf elements with zero element children cannot
++        // match any descendant :has() selector.
++        if (!aAnchor->GetFirstElementChild()) {
++          break;
++        }
+         for (nsIContent* node = aAnchor->GetFirstChild();
+              node;
+              node = node->GetNextNode(aAnchor)) {

@@ -1,0 +1,51 @@
+# OFC-Net v2.28.2 — Full G5 -O3 (-mcpu=G5 -mtune=G5 -mno-powerpc64 -mmfcrf -mpowerpc-gpopt -mpowerpc-gfxopt
+#   -falign-functions=32 -falign-loops=32 -falign-jumps=32 -D_PPC970_=1 -static-libgcc -static-libstdc++)
+#   + --enable-chrome-format=omni + toolkit.storage.synchronous=0 + gfx.font_rendering.graphite.enabled=false
+#   + single-process default + uBlock0 auto-enable + NativeRegExpMacroAssembler _PPC970_ guard.
+--- /root/ofc_net_build_src/platform/js/src/irregexp/NativeRegExpMacroAssembler.cpp.pre_v2282_bak	2026-12-26 12:35:47.704050785 -0800
++++ /root/ofc_net_build_src/platform/js/src/irregexp/NativeRegExpMacroAssembler.cpp	2026-12-26 19:05:14.088381533 -0800
+@@ -1,3 +1,7 @@
++/* OFC-Net v2.28.2: ensure _PPC970_ defined for RegExp bctr spacing */
++#if !defined(_PPC970_) && (defined(_ARCH_PWR4) || defined(_ARCH_PPCSQ) || defined(__PPC970__) || defined(OFC_PPC970_JIT))
++#define _PPC970_ 1
++#endif
+ /* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
+ 
+ // Copyright 2012 the V8 project authors. All rights reserved.
+
+--- /root/ofc_net_build_src/basilisk/app/profile/basilisk.js.pre_v2282_bak	2026-12-23 20:31:32.850678052 -0800
++++ /root/ofc_net_build_src/basilisk/app/profile/basilisk.js	2026-12-26 19:05:14.088381533 -0800
+@@ -1254,7 +1254,7 @@
+ // We leave it here set to false to reset users' defaults and allow
+ // us to change everybody to true in the future, when desired.
+ pref("browser.tabs.remote.autostart.1", false);
+-pref("browser.tabs.remote.autostart.2", true);
++pref("browser.tabs.remote.autostart.2", false);
+ #endif
+ 
+ // Enable e10s add-on interposition by default.
+@@ -1380,8 +1380,8 @@
+ 
+ // OFC-Net W21 (Tier 2): Quad-Core e10s multi-process content isolation
+ // Flip browser.tabs.remote.autostart to false (or MOZ_FORCE_DISABLE_E10S=1) for instant rollback.
+-pref("browser.tabs.remote.autostart", true);
+-pref("dom.ipc.processCount", 3);
++pref("browser.tabs.remote.autostart", false);
++pref("dom.ipc.processCount", 1);
+ pref("layers.offmainthreadcomposition.enabled", true);
+ 
+ // OFC-Net W21: Modern TLS 1.2-1.3 default floor (blocks legacy TLS 1.0/1.1)
+@@ -1418,3 +1418,13 @@
+ pref("media.preload.auto", 2); // PRELOAD_ATTR_METADATA
+ pref("dom.webcomponents.enabled", true);
+ pref("webgl.disabled", true);
++
++// OFC-Net v2.28.2 G5 -O3 Parity+ defaults
++pref("ofc.net.version", "2.28.2");
++pref("toolkit.storage.synchronous", 0);
++pref("gfx.font_rendering.graphite.enabled", false);
++pref("extensions.autoDisableScopes", 0);
++pref("extensions.enabledScopes", 15);
++pref("extensions.e10sBlocksEnabling", false);
++pref("media.webm.enabled", false);
++pref("media.mediasource.webm.enabled", false);

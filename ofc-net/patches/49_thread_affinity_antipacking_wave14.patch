@@ -1,0 +1,89 @@
+diff --git a/xpcom/threads/nsThread.cpp b/xpcom/threads/nsThread.cpp
+index 0000000..0000000 100644
+--- a/xpcom/threads/nsThread.cpp
++++ b/xpcom/threads/nsThread.cpp
+@@ -596,6 +596,16 @@
+ {
+   mThread = PR_GetCurrentThread();
+   SetupCurrentThreadForChaosMode();
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++  // OFC-Net WP-3O: Two-tag Mach THREAD_AFFINITY_POLICY anti-packing for
++  // PowerMac11,2 (Card A 93 C vs Card B 44 C). Tag 1 = main thread th[0];
++  // tag 2 = heavy decode/worker threads (FFmpegDataDecoder / DecodePool).
++  // Hint only (not hard core pinning); for dynamic zero-rebuild steering
++  // use ctypes thread_policy_set inside ofc_thermal_guard.py.
++  if (mIsMainThread == MAIN_THREAD) {
++    SetThreadAffinity(0); // affinity_tag = 1
++  }
++#endif
+ 
+   mIdlePeriod = new IdlePeriod();
+ 
+diff --git a/dom/media/platforms/ffmpeg/FFmpegDataDecoder.cpp b/dom/media/platforms/ffmpeg/FFmpegDataDecoder.cpp
+index 0000000..0000000 100644
+--- a/dom/media/platforms/ffmpeg/FFmpegDataDecoder.cpp
++++ b/dom/media/platforms/ffmpeg/FFmpegDataDecoder.cpp
+@@ -9,6 +9,12 @@
+ #include <string.h>
+ #ifdef __GNUC__
+ #include <unistd.h>
++#endif
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++#include <mach/mach_init.h>
++#include <mach/mach_port.h>
++#include <mach/thread_act.h>
++#include <mach/thread_policy.h>
+ #endif
+ 
+ #include "FFmpegLog.h"
+@@ -110,6 +116,18 @@
+ FFmpegDataDecoder<LIBAV_VER>::ProcessDecode(MediaRawData* aSample)
+ {
+   MOZ_ASSERT(mTaskQueue->IsCurrentThreadIn());
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++  // OFC-Net WP-3O: Place FFmpeg decode threads on affinity_tag = 2 so XNU
++  // spreads them onto the second CPU card away from th[0] (tag 1).
++  static __thread bool sDecodeAffinitySet = false;
++  if (!sDecodeAffinitySet) {
++    sDecodeAffinitySet = true;
++    thread_affinity_policy_data_t policy = { 2 };
++    thread_port_t th = mach_thread_self();
++    thread_policy_set(th, THREAD_AFFINITY_POLICY, &policy.affinity_tag, 1);
++    mach_port_deallocate(mach_task_self(), th);
++  }
++#endif
+   if (mIsFlushing) {
+     return;
+   }
+diff --git a/image/DecodePool.cpp b/image/DecodePool.cpp
+index 0000000..0000000 100644
+--- a/image/DecodePool.cpp
++++ b/image/DecodePool.cpp
+@@ -22,6 +22,12 @@
+ #include "Decoder.h"
+ #include "IDecodingTask.h"
+ #include "RasterImage.h"
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++#include <mach/mach_init.h>
++#include <mach/mach_port.h>
++#include <mach/thread_act.h>
++#include <mach/thread_policy.h>
++#endif
+ 
+ using std::max;
+ using std::min;
+@@ -65,6 +71,14 @@
+     MOZ_ASSERT(!NS_IsMainThread());
+ 
+     mThreadNaming.SetThreadPoolName(NS_LITERAL_CSTRING("ImgDecoder"));
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++    // OFC-Net WP-3O: Tag image decode workers with affinity_tag = 2
++    // (separate from th[0] tag 1) to reduce Card A thermal packing.
++    thread_affinity_policy_data_t policy = { 2 };
++    thread_port_t th = mach_thread_self();
++    thread_policy_set(th, THREAD_AFFINITY_POLICY, &policy.affinity_tag, 1);
++    mach_port_deallocate(mach_task_self(), th);
++#endif
+   }
+ 
+   /// Shut down the provided decode pool thread.

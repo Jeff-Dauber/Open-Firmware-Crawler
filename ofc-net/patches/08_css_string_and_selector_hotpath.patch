@@ -1,0 +1,134 @@
+--- a/platform/layout/style/CSSVariableValues.h
++++ b/platform/layout/style/CSSVariableValues.h
+@@ -96,7 +96,7 @@
+    * @param aLastToken The type of token at the en of the variable value.
+    */
+   void Put(const nsAString& aName,
+-           nsString aValue,
++           const nsString& aValue,
+            nsCSSTokenSerializationType aFirstToken,
+            nsCSSTokenSerializationType aLastToken);
+ 
+@@ -120,7 +120,7 @@
+     {}
+ 
+     Variable(const nsAString& aVariableName,
+-             nsString aValue,
++             const nsString& aValue,
+              nsCSSTokenSerializationType aFirstToken,
+              nsCSSTokenSerializationType aLastToken)
+       : mVariableName(aVariableName)
+--- a/platform/layout/style/CSSVariableValues.cpp
++++ b/platform/layout/style/CSSVariableValues.cpp
+@@ -135,19 +135,20 @@
+ 
+ void
+ CSSVariableValues::Put(const nsAString& aName,
+-                       nsString aValue,
++                       const nsString& aValue,
+                        nsCSSTokenSerializationType aFirstToken,
+                        nsCSSTokenSerializationType aLastToken)
+ {
+-  size_t id;
+-  if (mVariableIDs.Get(aName, &id)) {
++  // OFC-Net WP-4B: Single-lookup GetOrInsert cuts s_HashKey calls in half.
++  size_t prevCount = mVariableIDs.Count();
++  size_t& id = mVariableIDs.GetOrInsert(aName);
++  if (mVariableIDs.Count() != prevCount) {
++    id = mVariables.Length();
++    mVariables.AppendElement(Variable(aName, aValue, aFirstToken, aLastToken));
++  } else {
+     mVariables[id].mValue = aValue;
+     mVariables[id].mFirstToken = aFirstToken;
+     mVariables[id].mLastToken = aLastToken;
+-  } else {
+-    id = mVariables.Length();
+-    mVariableIDs.Put(aName, id);
+-    mVariables.AppendElement(Variable(aName, aValue, aFirstToken, aLastToken));
+   }
+ }
+ 
+--- a/platform/layout/style/CSSVariableResolver.h
++++ b/platform/layout/style/CSSVariableResolver.h
+@@ -52,7 +52,7 @@
+   struct Variable
+   {
+     Variable(const nsAString& aVariableName,
+-             nsString aValue,
++             const nsString& aValue,
+              nsCSSTokenSerializationType aFirstToken,
+              nsCSSTokenSerializationType aLastToken,
+              bool aWasInherited)
+@@ -102,7 +102,7 @@
+    *   variables.
+    */
+   void Put(const nsAString& aVariableName,
+-           nsString aValue,
++           const nsString& aValue,
+            nsCSSTokenSerializationType aFirstToken,
+            nsCSSTokenSerializationType aLastToken,
+            bool aWasInherited);
+--- a/platform/layout/style/CSSVariableResolver.cpp
++++ b/platform/layout/style/CSSVariableResolver.cpp
+@@ -268,15 +268,21 @@
+ 
+ void
+ CSSVariableResolver::Put(const nsAString& aVariableName,
+-                         nsString aValue,
++                         const nsString& aValue,
+                          nsCSSTokenSerializationType aFirstToken,
+                          nsCSSTokenSerializationType aLastToken,
+                          bool aWasInherited)
+ {
+   MOZ_ASSERT(!mResolved);
+ 
+-  size_t id;
+-  if (mVariableIDs.Get(aVariableName, &id)) {
++  // OFC-Net WP-4B: Single-lookup GetOrInsert cuts s_HashKey calls in half.
++  size_t prevCount = mVariableIDs.Count();
++  size_t& id = mVariableIDs.GetOrInsert(aVariableName);
++  if (mVariableIDs.Count() != prevCount) {
++    id = mVariables.Length();
++    mVariables.AppendElement(Variable(aVariableName, aValue,
++                                      aFirstToken, aLastToken, aWasInherited));
++  } else {
+     MOZ_ASSERT(mVariables[id].mWasInherited && !aWasInherited,
+                "should only overwrite inherited variables with specified "
+                "variables");
+@@ -284,11 +290,6 @@
+     mVariables[id].mFirstToken = aFirstToken;
+     mVariables[id].mLastToken = aLastToken;
+     mVariables[id].mWasInherited = aWasInherited;
+-  } else {
+-    id = mVariables.Length();
+-    mVariableIDs.Put(aVariableName, id);
+-    mVariables.AppendElement(Variable(aVariableName, aValue,
+-                                      aFirstToken, aLastToken, aWasInherited));
+   }
+ }
+ 
+--- a/platform/layout/style/nsCSSRuleUtils.cpp
++++ b/platform/layout/style/nsCSSRuleUtils.cpp
+@@ -1787,6 +1787,22 @@
+         break;
+ 
+       case char16_t('>'):
++        // OFC-Net WP-4B: For simple :has(> compound) with no deeper
++        // combinator, walk only direct element children instead of the
++        // entire descendant subtree.
++        if (leftmost == relative->mSelectors) {
++          for (Element* child = aAnchor->GetFirstElementChild();
++               child;
++               child = child->GetNextElementSibling()) {
++            if (matchesCandidate(child,
++                                 relative,
++                                 aTreeMatchContext)) {
++              return true;
++            }
++          }
++          break;
++        }
++        [[fallthrough]];
+       case char16_t(' '):
+         for (nsIContent* node = aAnchor->GetFirstChild();
+              node;

@@ -1,0 +1,109 @@
+--- /root/ofc_net_w24_orig/platform/dom/media/platforms/apple/AppleATDecoder.cpp	2026-12-22 08:50:32.000000000 -0800
++++ /root/ofc_net_build_src/platform/dom/media/platforms/apple/AppleATDecoder.cpp	2026-12-23 12:43:43.112617542 -0800
+@@ -599,10 +599,14 @@
+   mOutputFormat.mBitsPerChannel = 32;
+   mOutputFormat.mFormatFlags =
+     kLinearPCMFormatFlagIsFloat |
+-    0;
++    kAudioFormatFlagsNativeEndian |
++    kLinearPCMFormatFlagIsPacked;
+ #elif defined(MOZ_SAMPLE_TYPE_S16)
+   mOutputFormat.mBitsPerChannel = 16;
+-  mOutputFormat.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | 0;
++  mOutputFormat.mFormatFlags =
++    kLinearPCMFormatFlagIsSignedInteger |
++    kAudioFormatFlagsNativeEndian |
++    kLinearPCMFormatFlagIsPacked;
+ #else
+ # error Unknown audio sample type
+ #endif
+--- /root/ofc_net_w24_orig/platform/dom/media/webaudio/AnalyserNode.cpp	2026-12-22 08:50:32.000000000 -0800
++++ /root/ofc_net_build_src/platform/dom/media/webaudio/AnalyserNode.cpp	2026-12-23 13:32:09.432434821 -0800
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "mozilla/dom/AnalyserNode.h"
++#include "mozilla/EndianUtils.h"
+ #include "mozilla/dom/AnalyserNodeBinding.h"
+ #include "AudioNodeEngine.h"
+ #include "AudioNodeStream.h"
+@@ -246,6 +247,10 @@
+   for (size_t i = 0; i < length; ++i) {
+     buffer[i] = WebAudioUtils::ConvertLinearToDecibels(mOutputBuffer[i], mMinDecibels);
+   }
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++  // OFC-Net W24 Iter 4: JS_CODEGEN_PPC_OSX stores Float32Array elements in Little-Endian.
++  mozilla::NativeEndian::swapToLittleEndianInPlace(reinterpret_cast<uint32_t*>(buffer), length);
++#endif
+ }
+ 
+ void
+@@ -281,6 +286,10 @@
+   size_t length = std::min(aArray.Length(), FftSize());
+ 
+   GetTimeDomainData(buffer, length);
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++  // OFC-Net W24 Iter 4: JS_CODEGEN_PPC_OSX stores Float32Array elements in Little-Endian.
++  mozilla::NativeEndian::swapToLittleEndianInPlace(reinterpret_cast<uint32_t*>(buffer), length);
++#endif
+ }
+ 
+ void
+--- /root/ofc_net_w24_orig/platform/dom/media/webaudio/AudioBuffer.cpp	2026-12-22 08:50:32.000000000 -0800
++++ /root/ofc_net_build_src/platform/dom/media/webaudio/AudioBuffer.cpp	2026-12-23 13:32:09.432434821 -0800
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "AudioBuffer.h"
++#include "mozilla/EndianUtils.h"
+ #include "mozilla/dom/AudioBufferBinding.h"
+ #include "jsfriendapi.h"
+ #include "mozilla/ErrorResult.h"
+@@ -256,7 +257,12 @@
+       const float* data = mSharedChannels->GetData(i);
+       JS::AutoCheckCannotGC nogc;
+       bool isShared;
+-      mozilla::PodCopy(JS_GetFloat32ArrayData(array, &isShared, nogc), data, mLength);
++      float* jsData = JS_GetFloat32ArrayData(array, &isShared, nogc);
++      mozilla::PodCopy(jsData, data, mLength);
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++      // OFC-Net W24 Iter 4: JS_CODEGEN_PPC_OSX stores Float32Array elements in Little-Endian.
++      mozilla::NativeEndian::swapToLittleEndianInPlace(reinterpret_cast<uint32_t*>(jsData), mLength);
++#endif
+       MOZ_ASSERT(!isShared); // Was created as unshared above
+     }
+     mJSChannels[i] = array;
+@@ -303,6 +309,12 @@
+ 
+   if (sourceData) {
+     PodMove(aDestination.Data(), sourceData + aStartInChannel, length);
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++    // Only swap when reading native BE mSharedChannels; channelArray is already LE.
++    if (!channelArray && mSharedChannels) {
++      mozilla::NativeEndian::swapToLittleEndianInPlace(reinterpret_cast<uint32_t*>(aDestination.Data()), length);
++    }
++#endif
+   } else {
+     PodZero(aDestination.Data(), length);
+   }
+@@ -398,6 +410,10 @@
+                                                         arrayBuffer))
+       : nullptr;
+     if (stolenData) {
++#if defined(XP_MACOSX) && (defined(__ppc__) || defined(__POWERPC__))
++      // Convert JS Float32Array Little-Endian storage back to native Big-Endian for WebAudio/CoreAudio.
++      mozilla::NativeEndian::swapFromLittleEndianInPlace(reinterpret_cast<uint32_t*>(stolenData), mLength);
++#endif
+       result->SetData(i, stolenData, js_free, stolenData);
+     } else {
+       NS_ASSERTION(i == 0, "some channels lost when contents not acquired");
+--- /root/ofc_net_w24_orig/basilisk/app/profile/basilisk.js	2026-12-23 06:58:58.648130378 -0800
++++ /root/ofc_net_build_src/basilisk/app/profile/basilisk.js	2026-12-23 13:32:09.432434821 -0800
+@@ -1413,3 +1413,7 @@
+ pref("browser.urlbar.delay", 80);
+ pref("media.webm.enabled", false);
+ pref("media.mediasource.webm.enabled", false);
++
++// OFC-Net W24: Autoplay audio reliability & WebComponents enabled
++pref("media.autoplay.allow-muted", true);
++pref("dom.webcomponents.enabled", true);

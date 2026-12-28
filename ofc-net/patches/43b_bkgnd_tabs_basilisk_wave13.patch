@@ -1,0 +1,12 @@
+--- a/basilisk/app/profile/basilisk.js
++++ b/basilisk/app/profile/basilisk.js
+@@ -658,7 +658,8 @@ pref("security.tls13.chacha20_poly1305_sha256", true);
+ // Conservative DOM timer backpressure clamps to reduce JS tracker wait storms on PPC970MP
+ // (verified existing prefs in platform/modules/libpref/init/all.js:1148-1150).
+ pref("dom.min_timeout_value", 16);
+-pref("dom.min_background_timeout_value", 5000);
++// OFC-Net Wave 13: throttle background-tab JS timers more aggressively (15 s).
++pref("dom.min_background_timeout_value", 15000);
+ 
+ // We want to make sure known external protocol URLs are handled externally.
+ pref("network.protocol-handler.external.mailto", true); // for mail

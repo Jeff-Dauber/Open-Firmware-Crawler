@@ -1,0 +1,13 @@
+--- a/media/webrtc/signaling/src/sdp/SdpMediaSection.h
++++ b/media/webrtc/signaling/src/sdp/SdpMediaSection.h
+@@ -11,7 +11,9 @@
+ #include "signaling/src/sdp/SdpAttributeList.h"
+ #include <string>
+ #include <vector>
+-#include <sstream>
++// Inline operator<< and Serialize() only need std::ostream, not std::stringstream
++// (avoids pulling <sstream> directly; <ostream> is required over <iosfwd> for <<).
++#include <ostream>
+ 
+ namespace mozilla
+ {

@@ -1,0 +1,22 @@
+--- a/security/manager/ssl/nsNSSIOLayer.cpp
++++ b/security/manager/ssl/nsNSSIOLayer.cpp
+@@ -2360,10 +2360,19 @@ nsSSLIOLayerSetOptions(PRFileDesc* fd, bool forSTARTTLS,
+   // Include a modest set of named groups.
+   // Please change getKeaGroupName in nsNSSCallbacks.cpp when changing the list
+   // here.
++#if defined(__ppc__) || defined(__POWERPC__)
++  // PPC970MP: drop P-384/P-521 (fiat_secp384r1_mul is 4.28x slower than X25519
++  // and accounted for 134 live samples in bundled libnss3.dylib).
++  const SSLNamedGroup namedGroups[] = {
++    ssl_grp_ec_curve25519, ssl_grp_ec_secp256r1,
++    ssl_grp_ffdhe_2048, ssl_grp_ffdhe_3072
++  };
++#else
+   const SSLNamedGroup namedGroups[] = {
+     ssl_grp_ec_curve25519, ssl_grp_ec_secp256r1, ssl_grp_ec_secp384r1,
+     ssl_grp_ec_secp521r1, ssl_grp_ffdhe_2048, ssl_grp_ffdhe_3072
+   };
++#endif
+   if (SECSuccess != SSL_NamedGroupConfig(fd, namedGroups,
+                                          mozilla::ArrayLength(namedGroups))) {
+     return NS_ERROR_FAILURE;

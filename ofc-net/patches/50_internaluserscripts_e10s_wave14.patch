@@ -1,0 +1,53 @@
+--- a/basilisk/internaluserscripts/components/internaluserscripts.js
++++ b/basilisk/internaluserscripts/components/internaluserscripts.js
+@@ -17,6 +17,15 @@ const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
+ const { XPCOMUtils } = Cu.import("resource://gre/modules/XPCOMUtils.jsm", {});
+ 
+ const PREF_ENABLED = "browser.internal-userscripts.enabled";
++// OFC-Net Wave 14 (e10s): literal process script ensures document-element-inserted
++// observer attaches inside remote content processes (profile-after-change only fires
++// in the parent chrome process). Uses a string literal to stay immune to discardSource.
++const PROCESS_SCRIPT_URI =
++  "data:,(function(){" +
++  "try{var s=Components.classes['@internaluserscripts.mozdev.org/service;1']" +
++  ".getService(Components.interfaces.nsISupports).wrappedJSObject;" +
++  "if(s&&typeof s._ensureContentProcess==='function'){s._ensureContentProcess();}}" +
++  "catch(e){}})();";
+ 
+ function InternalUserscriptsService() {
+   this.wrappedJSObject = this;
+@@ -52,6 +61,20 @@ InternalUserscriptsService.prototype = {
+     Services.obs.addObserver(this, "quit-application", false);
+     Services.prefs.addObserver(PREF_ENABLED, this, false);
+     this._updateObserverState();
++    try {
++      if (Services.ppmm && !this._processScriptLoaded) {
++        Services.ppmm.loadProcessScript(PROCESS_SCRIPT_URI, true);
++        this._processScriptLoaded = true;
++      }
++    } catch (e) {}
++  },
++
++  _ensureContentProcess: function () {
++    if (!this._contentStarted) {
++      this._contentStarted = true;
++      Services.prefs.addObserver(PREF_ENABLED, this, false);
++    }
++    this._updateObserverState();
+   },
+ 
+   _shutdown: function () {
+@@ -64,7 +87,13 @@ InternalUserscriptsService.prototype = {
+     try {
+       Services.prefs.removeObserver(PREF_ENABLED, this);
+     } catch (e) {}
++    try {
++      if (Services.ppmm && this._processScriptLoaded) {
++        Services.ppmm.removeDelayedProcessScript(PROCESS_SCRIPT_URI);
++      }
++    } catch (e) {}
+     this._observingDocuments = false;
++    this._processScriptLoaded = false;
+   },
+ 
+   _updateObserverState: function () {

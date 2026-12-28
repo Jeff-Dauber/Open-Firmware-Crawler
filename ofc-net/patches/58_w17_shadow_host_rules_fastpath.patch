@@ -1,0 +1,32 @@
+--- a/platform/dom/xbl/nsBindingManager.cpp
++++ b/platform/dom/xbl/nsBindingManager.cpp
+@@ -831,6 +831,29 @@
+     return;
+   }
+ 
++  // OFC-Net W17.1: During styling of light-DOM elements, :host/:host-context
++  // can only match aElement == mScopedRoot (with a ShadowRoot) and ::part()
++  // can only match inside a shadow tree. Turns O(N*M) into O(1).
++  if (aData->mTreeMatchContext.mForStyling &&
++      !aData->mElement->IsInShadowTree()) {
++    ShadowRoot* shadowRoot = aData->mElement->GetShadowRoot();
++    if (!shadowRoot) {
++      return;
++    }
++    nsXBLBinding* binding = shadowRoot->GetAssociatedBinding();
++    if (!binding || !mBoundContentSet->Contains(aData->mElement)) {
++      return;
++    }
++    bool oldOnlyMatchHostPseudo = aData->mTreeMatchContext.mOnlyMatchHostPseudo;
++    nsIContent* oldScopedRoot = aData->mTreeMatchContext.mScopedRoot;
++    aData->mTreeMatchContext.mOnlyMatchHostPseudo = true;
++    aData->mTreeMatchContext.mScopedRoot = aData->mElement;
++    binding->WalkRules(aFunc, aData);
++    aData->mTreeMatchContext.mScopedRoot = oldScopedRoot;
++    aData->mTreeMatchContext.mOnlyMatchHostPseudo = oldOnlyMatchHostPseudo;
++    return;
++  }
++
+   bool oldOnlyMatchHostPseudo = aData->mTreeMatchContext.mOnlyMatchHostPseudo;
+   nsIContent* oldScopedRoot = aData->mTreeMatchContext.mScopedRoot;
+   aData->mTreeMatchContext.mOnlyMatchHostPseudo = true;

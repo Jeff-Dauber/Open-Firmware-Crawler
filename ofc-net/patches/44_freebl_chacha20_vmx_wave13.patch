@@ -1,0 +1,12 @@
+--- a/security/nss/lib/freebl/Makefile
++++ b/security/nss/lib/freebl/Makefile
+@@ -790,6 +790,9 @@ $(OBJDIR)/$(PROG_PREFIX)mpi$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loop
+ $(OBJDIR)/$(PROG_PREFIX)mpmontg$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
+ $(OBJDIR)/$(PROG_PREFIX)mpprime$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
+ $(OBJDIR)/$(PROG_PREFIX)mp_gf2m$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
++# OFC-Net Wave 13: PowerISA 2.01 / DD1.1-safe optimization for portable ChaCha20-Poly1305
++# (zero <altivec.h>, zero VSX/vpmsumd; matches WP-3J/WP-3K pattern above).
++$(OBJDIR)/$(PROG_PREFIX)chacha20poly1305$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -maltivec -funroll-loops
+ ifneq ($(NSS_DISABLE_ALTIVEC),1)
+ $(OBJDIR)/$(PROG_PREFIX)gcm-ppc$(OBJ_SUFFIX): CFLAGS += -maltivec
+ $(OBJDIR)/$(PROG_PREFIX)gcm$(OBJ_SUFFIX): CFLAGS += -maltivec

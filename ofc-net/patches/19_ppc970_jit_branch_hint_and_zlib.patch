@@ -1,0 +1,104 @@
+diff --git a/js/src/jit/osxppc/Assembler-ppc.cpp b/js/src/jit/osxppc/Assembler-ppc.cpp
+index 0000000..0000000 100644
+--- a/js/src/jit/osxppc/Assembler-ppc.cpp
++++ b/js/src/jit/osxppc/Assembler-ppc.cpp
+@@ -509,22 +509,20 @@
+     MOZ_ASSERT(inst->isOpcode(PPC_b) || inst->isOpcode(PPC_bc));
+ #if _PPC970_
+     // Translate the likely y-bit to likely at-bits.
+-    // TODO: In this version, we assume no hint set means no hint,
+-    // so we only act if LikelyB is set (bdnz handled separately).
+-    // This can miss possibly half our hinting, so we should overhaul
+-    // the assembler to have Likely, NotLikely and NoHint options with
+-    // conventional semantics and translate to the proper encoding at
+-    // runtime.
++    // PowerISA 2.01 (Book I, BO field): 001at = branch if CR[BI]==0,
++    // 011at = branch if CR[BI]==1. Keep unhinted branches (bo == 4 or 12,
++    // a=0 t=0) untouched so PPC970 uses its dynamic branch predictor rather
++    // than forcing a static override when the caller gave no hint.
+     uint32_t op = inst->encode();
+     uint32_t bo = (op & 0x03FFFFFF) >> 21;
+     op &= 0xFC1FFFFF; // clear bo bits
+     
+     // bc with likely bit for cr[bi]
+     if (bo == 5 || bo == 13) {
+-        if (bo == 5) // branch forward is likely, cr[bi]==1
+-            bo = (offs < 0) ? 6 : 7; // 00110 vs 00111
+-        else // cr[bi]==0
+-            bo = (offs < 0) ? 14 : 15;
++        if (bo == 5) // y=1 inverted default: CR[BI]==0
++            bo = (offs < 0) ? 6 : 7; // 00110 (not taken) vs 00111 (taken)
++        else // y=1 inverted default: CR[BI]==1
++            bo = (offs < 0) ? 14 : 15; // 01110 (not taken) vs 01111 (taken)
+         inst->setData(op | (bo<<21) | ((uint16_t)offs & 0xFFFC));
+     } else // can't ascertain, don't muck with it
+ #endif
+@@ -1262,11 +1260,11 @@
+ 	// Fixed BO = 16, BI = 0 (from OPPCC appendix A, page 370).
+ 	BOffImm16 offs = BOffImm16(off);
+ #if _PPC970_
+-	// Convert likely in y-bit encoding to at-bit encoding.
+-	// Here, we assume backwards branches without likely bit are
+-	// taken, and hint the branch accordingly. If we get here with
+-	// an offset of zero, set no hinting, because wtf did I do.
+-	// TODO: Convert to conventional hinting (q.v.).
++	// Convert likely in y-bit encoding to PowerISA 2.01 1a00t at-bit encoding.
++	// For bdnz (BO=1a00t): a is bit 1 (value 8), t is bit 4 (value 1), so
++	// 16|8 = 24 (11000, not taken) and 16|9 = 25 (11001, taken).
++	// Backwards branches without LikelyB default to taken; offset 0 emits
++	// no static hint (16|0 = 16, 10000).
+ 	int likely;
+ 	if (lkb == LikelyB) {
+ 		// The branch is likely forward.
+@@ -1651,19 +1649,31 @@
+         // Forwards old branch had Likely: set Likely
+         // Backwards old branch had NotLikely: set Likely
+         // Forwards old branch had NotLikely: set NotLikely
++#ifdef _PPC970_
++        // PowerISA 2.01 (BO=001at / 011at): extract BO directly from bits
++        // 21..25 (do not mask with LikelyB=1, which reads LK bit 31).
++        // When a static hint is present (a=1, bo & 0x02), inverting the
++        // condition flips the absolute taken/not-taken sense regardless of
++        // branch direction, so invert t (bit 21). When a=0, leave a=0 t=0
++        // so the PPC970 dynamic predictor is unaffected.
++        uint32_t oldWord = inst[stanzend].encode();
++        uint32_t oldBo = (oldWord >> 21) & 0x1F;
++        uint32_t newWord = (oldWord & 0xFFFF0000) ^ 0x01000000;
++        if (oldBo & 0x02)
++            newWord ^= 0x00200000;
++        LinkBit lb = (LinkBit)(oldWord & LinkB);
++        inst[0].setData(newWord | 20); // bc (inverted) .+20
++#else
+         LikelyBit lkb = (LikelyBit)(inst[stanzend].encode() & LikelyB);
+-        // TODO: Fix this for G5. For now, do NOT flip the likely t-bit on G5
+-        // (it does nothing if the a-bit isn't set, and it's wrong if it is).
+-#ifndef _PPC970_
+         if (lkb == LikelyB)
+             lkb = (moffset < 0) ? NotLikelyB : LikelyB;
+         else
+             lkb = (moffset < 0) ? LikelyB : NotLikelyB;
+-#endif
+ 
+ 	// Flip the sense bits and rewrite the branch.
+ 	LinkBit lb = (LinkBit)(inst[stanzend].encode() & LinkB);
+ 	inst[0].setData(((inst[stanzend].encode() & 0xFFFF0000) ^ 0x01000000) | 20 | ((int)lkb << 21)); // bc (inverted) .+20
++#endif
+ 	WriteLisOriInstructions(&inst[1], &inst[2], r0, target);
+ 	inst[3].makeOp_mtctr(r0);
+ 	inst[4].makeOp_bctr(lb);
+diff --git a/modules/zlib/src/inffast.c b/modules/zlib/src/inffast.c
+index 0000000..0000000 100644
+--- a/modules/zlib/src/inffast.c
++++ b/modules/zlib/src/inffast.c
+@@ -308,6 +308,11 @@
+ 
+ /*
+    inflate_fast() speedups that turned out slower (on a PowerPC G3 750CXe):
++   Note (OFC-Net / PPC970MP): The G3 750CXe uses a 32-byte cache line and a
++   narrower out-of-order core than the PPC970MP (128-byte cache line, 64-bit
++   G5 pipeline). Do not treat the list below as valid for PPC970 without
++   re-benchmarking copy-loop unroll factor and distance>1 overlapped loads
++   under -mtune=970 on target hardware.
+    - Using bit fields for code structure
+    - Different op definition to avoid & for extra bits (do & for table bits)
+    - Three separate decoding do-loops for direct, window, and wnext == 0

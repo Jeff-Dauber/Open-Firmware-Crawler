@@ -1,0 +1,26 @@
+--- a/js/src/jsatom.cpp
++++ b/js/src/jsatom.cpp
+@@ -63,7 +63,9 @@
+ 
+ // Use a low initial capacity for atom hash tables to avoid penalizing runtimes
+ // which create a small number of atoms.
+-static const uint32_t JS_STRING_HASH_COUNT = 64;
++// OFC-Net Wave 12: avoid repeated cold-load AtomSet rehashes (64->128->...->4096)
++// during startup and heavy YouTube/Reddit script atomization (~16 KB per table).
++static const uint32_t JS_STRING_HASH_COUNT = 1024;
+ 
+ MOZ_ALWAYS_INLINE AtomSet::Ptr
+ js::FrozenAtomSet::readonlyThreadsafeLookup(const AtomSet::Lookup& l) const
+--- a/js/src/gc/Zone.cpp
++++ b/js/src/gc/Zone.cpp
+@@ -84,7 +84,9 @@
+            gcZoneGroupEdges.init() &&
+            gcWeakKeys.init() &&
+            typeDescrObjects.init() &&
+-           atomCache().init();
++           // OFC-Net Wave 12: pre-size per-zone atomCache to avoid repeated
++           // rehashes from default 16 slots on content pages.
++           atomCache().init(isSystemArg ? 64 : 512);
+ }
+ 
+ void

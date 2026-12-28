@@ -1,0 +1,35 @@
+diff --git a/platform/gfx/ycbcr/moz.build b/platform/gfx/ycbcr/moz.build
+--- a/platform/gfx/ycbcr/moz.build
++++ b/platform/gfx/ycbcr/moz.build
+@@ -35,5 +35,5 @@
+ if CONFIG['HAVE_ALTIVEC']:
+     DEFINES['HAVE_ALTIVEC'] = True
+     SOURCES += ['yuv_convert_ppc.cpp']
+-    SOURCES['yuv_convert_ppc.cpp'].flags += ['-maltivec']
++    SOURCES['yuv_convert_ppc.cpp'].flags += ['-O3', '-maltivec']
+ 
+diff --git a/platform/gfx/qcms/moz.build b/platform/gfx/qcms/moz.build
+--- a/platform/gfx/qcms/moz.build
++++ b/platform/gfx/qcms/moz.build
+@@ -47,4 +47,4 @@
+ 
+ if use_altivec:
+     SOURCES += ['transform-altivec.c']
+-    SOURCES['transform-altivec.c'].flags += ['-maltivec']
++    SOURCES['transform-altivec.c'].flags += ['-O3', '-maltivec']
+diff --git a/platform/media/ffvpx/libavcodec/ppc/moz.build b/platform/media/ffvpx/libavcodec/ppc/moz.build
+--- a/platform/media/ffvpx/libavcodec/ppc/moz.build
++++ b/platform/media/ffvpx/libavcodec/ppc/moz.build
+@@ -10,6 +10,12 @@
+     'vp9dsp_altivec.c'
+ ]
+ 
++if CONFIG['HAVE_ALTIVEC']:
++    for src in ('hpeldsp_altivec.c', 'vp8dsp_altivec.c', 'vp9dsp_altivec.c'):
++        SOURCES[src].flags += ['-O3', '-maltivec']
++    # Keep global -mcpu=7450 -mtune=970 from mozconfig-ofc-net-ppc970
++    # (avoids GCC 10.5.0 -mcpu=970 TARGET_POWERPC64 miscompilation).
++
+ FINAL_LIBRARY = 'mozavcodec'
+ 
+ include('/media/ffvpx/ffvpxcommon.mozbuild')

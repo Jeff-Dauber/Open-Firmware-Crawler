@@ -1,0 +1,105 @@
+diff --git a/xpcom/string/moz.build b/xpcom/string/moz.build
+index 0000000..0000000 100644
+--- a/xpcom/string/moz.build
++++ b/xpcom/string/moz.build
+@@ -59,8 +59,9 @@
+ 
+ if CONFIG['HAVE_ALTIVEC']:
+     DEFINES['HAVE_ALTIVEC'] = True
+-    SOURCES += ['nsUTF8UtilsVMX.cpp']
++    SOURCES += ['nsReadableUtilsVMX.cpp', 'nsUTF8UtilsVMX.cpp']
+     SOURCES['nsUTF8UtilsVMX.cpp'].flags += ['-O3', '-maltivec']
++    SOURCES['nsReadableUtilsVMX.cpp'].flags += ['-O3', '-mtune=970', '-maltivec']
+ 
+ if CONFIG['CPU_ARCH'].startswith('ppc') and CONFIG['GNU_CC']:
+     CXXFLAGS += ['-O3']
+diff --git a/xpcom/string/nsReadableUtils.cpp b/xpcom/string/nsReadableUtils.cpp
+index 0000000..0000000 100644
+--- a/xpcom/string/nsReadableUtils.cpp
++++ b/xpcom/string/nsReadableUtils.cpp
+@@ -65,6 +65,14 @@
+  * position 25, it may return 25, 24, or 16. But it guarantees
+  * there are only ASCII characters before returned value.
+  */
++#if defined(HAVE_ALTIVEC) && (defined(__ppc__) || defined(__POWERPC__)) && !defined(__LITTLE_ENDIAN__)
++namespace mozilla {
++namespace VMX {
++int32_t FirstNonASCII(const char16_t* aBegin, const char16_t* aEnd);
++} // namespace VMX
++} // namespace mozilla
++#endif
++
+ static inline int32_t
+ FirstNonASCII(const char16_t* aBegin, const char16_t* aEnd)
+ {
+@@ -72,6 +80,8 @@
+   if (mozilla::supports_sse2()) {
+     return mozilla::SSE2::FirstNonASCII(aBegin, aEnd);
+   }
++#elif defined(HAVE_ALTIVEC) && (defined(__ppc__) || defined(__POWERPC__)) && !defined(__LITTLE_ENDIAN__)
++  return mozilla::VMX::FirstNonASCII(aBegin, aEnd);
+ #endif
+ 
+   return FirstNonASCIIUnvectorized(aBegin, aEnd);
+diff --git a/xpcom/string/nsReadableUtilsVMX.cpp b/xpcom/string/nsReadableUtilsVMX.cpp
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/xpcom/string/nsReadableUtilsVMX.cpp
+@@ -0,0 +1,53 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include <stddef.h>
++#include <stdint.h>
++#include "nsReadableUtilsImpl.h"
++
++namespace mozilla {
++namespace VMX {
++
++// Big-endian PPC32 PowerISA 2.01 / DD1.1-safe AltiVec FirstNonASCII.
++// Uses GCC builtins with __vector to avoid <altivec.h> C++ macro conflicts.
++int32_t
++FirstNonASCII(const char16_t* aBegin, const char16_t* aEnd)
++{
++  const char16_t* idx = aBegin;
++#if defined(__ALTIVEC__) && (defined(__ppc__) || defined(__POWERPC__)) && !defined(__LITTLE_ENDIAN__)
++  const size_t kNumUnicharsPerVector = 8;
++  const uintptr_t kVecAlignMask = 0xf;
++
++  // Align to a 16-byte boundary before lvx.
++  for (; idx != aEnd && ((uintptr_t(idx) & kVecAlignMask) != 0); idx++) {
++    if (!IsASCII(*idx)) {
++      return idx - aBegin;
++    }
++  }
++
++  const char16_t* vectWalkEnd = aligned(aEnd, kVecAlignMask);
++  const __vector signed short zero = {0};
++  const __vector signed int nonAsciiMask = {
++    static_cast<int32_t>(0xff80ff80u), static_cast<int32_t>(0xff80ff80u),
++    static_cast<int32_t>(0xff80ff80u), static_cast<int32_t>(0xff80ff80u),
++  };
++  for (; idx < vectWalkEnd; idx += kNumUnicharsPerVector) {
++    const __vector signed int v =
++      __builtin_altivec_lvx(0, reinterpret_cast<const void*>(idx));
++    const __vector signed short masked = reinterpret_cast<__vector signed short>(
++      v & nonAsciiMask);
++    // __CR6_LT (2): true when all 8 uint16_t lanes equal 0.
++    if (!__builtin_altivec_vcmpequh_p(2, masked, zero)) {
++      return idx - aBegin;
++    }
++  }
++#endif
++  for (; idx != aEnd; idx++) {
++    if (!IsASCII(*idx)) {
++      return idx - aBegin;
++    }
++  }
++  return -1;
++}
++
++} // namespace VMX
++} // namespace mozilla

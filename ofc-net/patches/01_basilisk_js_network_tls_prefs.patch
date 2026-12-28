@@ -1,0 +1,29 @@
+--- a/basilisk/app/profile/basilisk.js
++++ b/basilisk/app/profile/basilisk.js
+@@ -636,8 +636,24 @@ pref("network.http.speculative-parallel-limit", 0);
+ pref("network.http.altsvc.oe", true);
+ pref("network.http.upgrade-insecure-requests", true);
+ 
+-// Enable SSL/TLS pipelining by default
+-pref("network.http.pipelining.ssl", true);
++// Disable SSL/TLS pipelining (matches platform/modules/libpref/init/all.js:1507)
++pref("network.http.pipelining.ssl", false);
++
++// Avoid IPv6 DNS lookup stalls on IPv4-only / legacy G5 LAN segments
++pref("network.dns.disableIPv6", true);
++
++// Explicitly keep ChaCha20-Poly1305 enabled (software-friendly on PPC970MP without AES-NI).
++// NOTE: In UXP/Goanna, security.ssl3.* and security.tls13.* are boolean enable switches,
++// not priority ordering; suite preference order lives in NSS/nsNSSComponent.cpp, and
++// nsNSSIOLayer.cpp:2363-2366 already places ssl_grp_ec_curve25519 (X25519) before P-384.
++pref("security.ssl3.ecdhe_ecdsa_chacha20_poly1305_sha256", true);
++pref("security.ssl3.ecdhe_rsa_chacha20_poly1305_sha256", true);
++pref("security.tls13.chacha20_poly1305_sha256", true);
++
++// Conservative DOM timer backpressure clamps to reduce JS tracker wait storms on PPC970MP
++// (verified existing prefs in platform/modules/libpref/init/all.js:1148-1150).
++pref("dom.min_timeout_value", 16);
++pref("dom.min_background_timeout_value", 5000);
+ 
+ // We want to make sure known external protocol URLs are handled externally.
+ pref("network.protocol-handler.external.mailto", true); // for mail

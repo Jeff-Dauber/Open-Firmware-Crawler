@@ -1,0 +1,219 @@
+--- a/platform/layout/style/CSSVariableDeclarations.cpp
++++ b/platform/layout/style/CSSVariableDeclarations.cpp
+@@ -28,16 +28,19 @@
+ 
+ namespace mozilla {
+ 
+-static bool
++static inline bool
+ IsRevertLayerValue(const nsString& aValue)
+ {
+-  return StringBeginsWith(aValue, NS_LITERAL_STRING(REVERT_LAYER_VALUE));
++  return !aValue.IsEmpty() && aValue.First() == char16_t(']');
+ }
+ 
+-static bool
++static inline bool
+ ValueMightResolveToRevertLayer(const nsString& aValue)
+ {
+-  return IsRevertLayerValue(aValue) ||
++  if (IsRevertLayerValue(aValue)) {
++    return true;
++  }
++  return aValue.Length() >= 12 &&
+          aValue.Find(NS_LITERAL_STRING("revert-layer")) != kNotFound;
+ }
+ 
+@@ -375,15 +378,46 @@
+     aRuleData->mVariables = new CSSVariableDeclarations;
+   }
+ 
++  nsDataHashtable<nsStringHashKey, nsString>& variables =
++    aRuleData->mVariables->mVariables;
++  auto& revertSources = aRuleData->mVariables->mRevertLayerSources;
++  auto& revertFallbacks = aRuleData->mVariables->mRevertLayerFallbacks;
++
+   for (auto iter = mVariables.Iter(); !iter.Done(); iter.Next()) {
+-    nsDataHashtable<nsStringHashKey, nsString>& variables =
+-      aRuleData->mVariables->mVariables;
+     const nsAString& name = iter.Key();
+-    nsString value = iter.UserData();
++    const nsString& value = iter.UserData();
++    const bool hasRevertSources = revertSources.Count() != 0;
++    const bool hasRevertFallbacks = revertFallbacks.Count() != 0;
++    const bool isRevertLayer = IsRevertLayerValue(value);
++    const bool mightResolveRevert =
++      isRevertLayer || ValueMightResolveToRevertLayer(value);
++
++    // OFC-Net W17.1: 99.9% fast path when revert-layer is not in play.
++    // Avoids SetRevertLayerData() alloc/int formatting, nsString copy/Finalize,
++    // double Get+Put hash lookups, and empty revert-layer table lookups/removes.
++    if (MOZ_LIKELY(!isRevertLayer && !mightResolveRevert && !hasRevertSources)) {
++      const uint32_t prevCount = variables.Count();
++      nsString& slot = variables.GetOrInsert(name);
++      if (variables.Count() != prevCount) {
++        slot = value;
++        if (MOZ_UNLIKELY(hasRevertFallbacks)) {
++          revertFallbacks.Remove(name);
++        }
++      } else if (MOZ_UNLIKELY(IsRevertLayerValue(slot))) {
++        if (!ShouldIgnoreForRevertLayerValue(slot, aRuleData)) {
++          slot = value;
++          if (MOZ_UNLIKELY(hasRevertFallbacks)) {
++            revertFallbacks.Remove(name);
++          }
++        }
++      }
++      continue;
++    }
++
+     nsString valueSource;
+     SetRevertLayerData(valueSource, aRuleData);
+-    if (value.EqualsLiteral(REVERT_LAYER_VALUE)) {
+-      value = valueSource;
++    const nsString& effectiveValue = isRevertLayer ? valueSource : value;
++    if (isRevertLayer) {
+       aRuleData->mConditions.SetUncacheable();
+     }
+ 
+@@ -395,25 +429,29 @@
+         }
+       } else {
+         nsString sourceValue;
+-        if (aRuleData->mVariables->mRevertLayerSources.Get(name,
+-                                                           &sourceValue) &&
++        if (hasRevertSources &&
++            revertSources.Get(name, &sourceValue) &&
+             !ShouldIgnoreForRevertLayerValue(sourceValue, aRuleData)) {
+           RevertLayerFallbackList* fallbacks =
+-            aRuleData->mVariables->mRevertLayerFallbacks.LookupOrAdd(name);
++            revertFallbacks.LookupOrAdd(name);
+           RevertLayerFallback* fallback = fallbacks->mItems.AppendElement();
+-          fallback->mValue = value;
++          fallback->mValue = effectiveValue;
+           fallback->mSource = valueSource;
+         }
+         continue;
+       }
+     }
+ 
+-    variables.Put(name, value);
+-    if (ValueMightResolveToRevertLayer(value)) {
+-      aRuleData->mVariables->mRevertLayerSources.Put(name, valueSource);
++    variables.Put(name, effectiveValue);
++    if (ValueMightResolveToRevertLayer(effectiveValue)) {
++      revertSources.Put(name, valueSource);
+     } else {
+-      aRuleData->mVariables->mRevertLayerSources.Remove(name);
+-      aRuleData->mVariables->mRevertLayerFallbacks.Remove(name);
++      if (hasRevertSources) {
++        revertSources.Remove(name);
++      }
++      if (hasRevertFallbacks) {
++        revertFallbacks.Remove(name);
++      }
+     }
+   }
+ }
+@@ -424,32 +462,27 @@
+ {
+   for (auto iter = mVariables.ConstIter(); !iter.Done(); iter.Next()) {
+     const nsAString& name = iter.Key();
+-    nsString value = iter.UserData();
+-    if (value.EqualsLiteral(INITIAL_VALUE)) {
+-      // Values of 'initial' are treated the same as an invalid value in the
+-      // variable resolver.
+-      aResolver->Put(name, EmptyString(),
+-                     eCSSTokenSerialization_Nothing,
+-                     eCSSTokenSerialization_Nothing,
+-                     false);
+-    } else if (value.EqualsLiteral(INHERIT_VALUE) ||
+-               value.EqualsLiteral(UNSET_VALUE) ||
+-               value.EqualsLiteral(REVERT_VALUE) ||
+-               IsRevertLayerValue(value)) {
+-      // Values of 'inherit', 'unset', 'revert', and 'revert-layer' don't need any handling,
+-      // since it means we just need to keep whatever value is currently in
+-      // the resolver.  This is because the specified variable declarations
+-      // already have only the winning declaration for the variable and no
+-      // longer have any of the others.
+-    } else {
+-      // At this point, we don't know what token types are at the start and end
+-      // of the specified variable value.  These will be determined later during
+-      // the resolving process.
+-      aResolver->Put(name, value,
+-                     eCSSTokenSerialization_Nothing,
+-                     eCSSTokenSerialization_Nothing,
+-                     false);
++    const nsString& value = iter.UserData();
++    if (value.Length() == 1) {
++      char16_t ch = value.First();
++      if (ch == char16_t('!')) {
++        aResolver->Put(name, EmptyString(),
++                       eCSSTokenSerialization_Nothing,
++                       eCSSTokenSerialization_Nothing,
++                       false);
++        continue;
++      }
++      if (ch == char16_t(';') || ch == char16_t(')') ||
++          ch == char16_t('>') || ch == char16_t(']')) {
++        continue;
++      }
++    } else if (MOZ_UNLIKELY(IsRevertLayerValue(value))) {
++      continue;
+     }
++    aResolver->Put(name, value,
++                   eCSSTokenSerialization_Nothing,
++                   eCSSTokenSerialization_Nothing,
++                   false);
+   }
+ }
+ 
+--- a/platform/layout/style/CSSVariableValues.cpp
++++ b/platform/layout/style/CSSVariableValues.cpp
+@@ -95,8 +95,13 @@
+   if (aCapacity > mVariables.Capacity()) {
+     mVariables.SetCapacity(aCapacity);
+   }
+-  // OFC-Net Wave 13: Avoid allocating & tearing down a temporary PLDHashTable
+-  // inside Reserve() (~PLDHashTable showed 1.6% of YouTube th[0]).
++  // OFC-Net W17.1: Pre-size mVariableIDs when empty to eliminate repeated
++  // PLDHashTable::ChangeTable rehashes (showed in W17 th0_top_pairs).
++  if (mVariableIDs.Count() == 0 && aCapacity > 16) {
++    nsDataHashtable<nsStringHashKey, size_t> sized(
++      static_cast<uint32_t>(aCapacity));
++    mVariableIDs.SwapElements(sized);
++  }
+ }
+ 
+ size_t
+@@ -144,7 +149,7 @@
+                        nsCSSTokenSerializationType aFirstToken,
+                        nsCSSTokenSerializationType aLastToken)
+ {
+-  // OFC-Net WP-4B: Single-lookup GetOrInsert cuts s_HashKey calls in half.
++  // OFC-Net WP-4B (pair with 60_nsbasehashtable_getorinsert_single_lookup.patch).
+   size_t prevCount = mVariableIDs.Count();
+   size_t& id = mVariableIDs.GetOrInsert(aName);
+   if (mVariableIDs.Count() != prevCount) {
+@@ -195,6 +200,10 @@
+   if (mVariables.IsEmpty()) {
+     mVariables = aOther.mVariables;
+     mHash = aOther.mHash;
++    if (mVariableIDs.Count() == 0 && n > 16) {
++      nsDataHashtable<nsStringHashKey, size_t> sized(static_cast<uint32_t>(n));
++      mVariableIDs.SwapElements(sized);
++    }
+     for (size_t i = 0; i < n; i++) {
+       mVariableIDs.Put(mVariables[i].mVariableName, i);
+     }
+--- a/platform/layout/style/CSSVariableResolver.cpp
++++ b/platform/layout/style/CSSVariableResolver.cpp
+@@ -288,7 +288,7 @@
+ {
+   MOZ_ASSERT(!mResolved);
+ 
+-  // OFC-Net WP-4B: Single-lookup GetOrInsert cuts s_HashKey calls in half.
++  // OFC-Net WP-4B (pair with 60_nsbasehashtable_getorinsert_single_lookup.patch).
+   size_t prevCount = mVariableIDs.Count();
+   size_t& id = mVariableIDs.GetOrInsert(aVariableName);
+   if (mVariableIDs.Count() != prevCount) {

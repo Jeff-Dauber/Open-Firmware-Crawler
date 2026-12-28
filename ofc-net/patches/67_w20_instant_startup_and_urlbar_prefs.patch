@@ -1,0 +1,31 @@
+--- a/basilisk/app/profile/basilisk.js
++++ b/basilisk/app/profile/basilisk.js
+@@ -1374,3 +1374,28 @@
+ pref("ofc.net.shield.enabled", true);
+ pref("ofc.net.viewport_first.enabled", true);
+ pref("layout.css.has-selector.enabled", false);
++
++// OFC-Net W20: Instant cold-boot, zero visited-site/newtab stalls, fast #urlbar,
++// and native H.264 default (replaces legacy h264ify Jetpack SDK XPI).
++pref("browser.startup.page", 0);
++pref("browser.startup.homepage", "about:blank");
++pref("browser.newtab.url", "about:blank");
++pref("browser.newtabpage.enabled", false);
++pref("browser.pagethumbnails.capturing_disabled", true);
++pref("browser.sessionstore.resume_from_crash", false);
++pref("browser.sessionstore.max_tabs_undo", 2);
++pref("browser.sessionstore.max_windows_undo", 0);
++pref("browser.sessionstore.interval", 60000);
++pref("extensions.blocklist.enabled", false);
++pref("app.update.enabled", false);
++pref("browser.search.update", false);
++pref("browser.slowStartup.notificationDisabled", true);
++pref("browser.urlbar.userMadeSearchSuggestionsChoice", true);
++pref("browser.urlbar.daysBeforeHidingSuggestionsPrompt", 0);
++pref("browser.urlbar.suggest.searches", false);
++pref("browser.urlbar.oneOffSearches", false);
++pref("browser.urlbar.maxRichResults", 6);
++pref("browser.urlbar.suggest.openpage", false);
++pref("browser.urlbar.delay", 80);
++pref("media.webm.enabled", false);
++pref("media.mediasource.webm.enabled", false);

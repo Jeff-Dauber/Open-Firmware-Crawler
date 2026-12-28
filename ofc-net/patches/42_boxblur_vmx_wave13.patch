@@ -1,0 +1,71 @@
+diff --git a/gfx/2d/moz.build b/gfx/2d/moz.build
+index 0000000..0000000 100644
+--- a/gfx/2d/moz.build
++++ b/gfx/2d/moz.build
+@@ -150,9 +150,16 @@
+             'convolverLS3.cpp',
+         ]
+ 
++if CONFIG['CPU_ARCH'].startswith('ppc') and CONFIG['GNU_CXX']:
++    SOURCES += ['Blur.cpp']
++    SOURCES['Blur.cpp'].flags += ['-O3', '-mtune=970', '-funroll-loops']
++    if CONFIG['HAVE_ALTIVEC']:
++        SOURCES['Blur.cpp'].flags += ['-maltivec']
++else:
++    UNIFIED_SOURCES += ['Blur.cpp']
++
+ UNIFIED_SOURCES += [
+     'BezierUtils.cpp',
+-    'Blur.cpp',
+     'DataSourceSurface.cpp',
+     'DataSurfaceHelpers.cpp',
+     'DrawEventRecorder.cpp',
+diff --git a/gfx/2d/Blur.cpp b/gfx/2d/Blur.cpp
+index 0000000..0000000 100644
+--- a/gfx/2d/Blur.cpp
++++ b/gfx/2d/Blur.cpp
+@@ -813,8 +813,40 @@
+     uint32_t *topRightBase = innerIntegral + ((y - aTopLobe) * stride32bit + aRightLobe);
+     uint32_t *bottomRightBase = innerIntegral + ((y + aBottomLobe) * stride32bit + aRightLobe);
+     uint32_t *bottomLeftBase = innerIntegral + ((y + aBottomLobe) * stride32bit - aLeftLobe);
+-
+-    for (int32_t x = 0; x < size.width; x++) {
++#if defined(__GNUC__) && (defined(__ppc__) || defined(__POWERPC__))
++    __builtin_prefetch(topLeftBase, 0, 1);
++    __builtin_prefetch(bottomLeftBase, 0, 1);
++    __builtin_prefetch(topRightBase, 0, 1);
++    __builtin_prefetch(bottomRightBase, 0, 1);
++#endif
++
++    int32_t x = 0;
++#if defined(__ALTIVEC__) && (defined(__ppc__) || defined(__POWERPC__)) && !defined(__LITTLE_ENDIAN__)
++    // OFC-Net WP-3N: Big-endian PowerISA 2.01 / DD1.1-safe 4-wide integral
++    // sum (no <altivec.h>, no VSX). Uses modulo-2^32 vadduwm/vsubuwm to
++    // match uint32_t arithmetic identically.
++    if (!inSkipRectY && size.width >= 4 &&
++        (((uintptr_t)topLeftBase | (uintptr_t)topRightBase |
++          (uintptr_t)bottomRightBase | (uintptr_t)bottomLeftBase) & 15) == 0) {
++      alignas(16) uint32_t sums[4];
++      uint8_t *rowData = data + stride * y;
++      for (; x + 4 <= size.width; x += 4) {
++        __vector unsigned int tl = reinterpret_cast<__vector unsigned int>(__builtin_altivec_lvx(0, reinterpret_cast<const void*>(topLeftBase + x)));
++        __vector unsigned int tr = reinterpret_cast<__vector unsigned int>(__builtin_altivec_lvx(0, reinterpret_cast<const void*>(topRightBase + x)));
++        __vector unsigned int br = reinterpret_cast<__vector unsigned int>(__builtin_altivec_lvx(0, reinterpret_cast<const void*>(bottomRightBase + x)));
++        __vector unsigned int bl = reinterpret_cast<__vector unsigned int>(__builtin_altivec_lvx(0, reinterpret_cast<const void*>(bottomLeftBase + x)));
++        __vector unsigned int v = __builtin_altivec_vsubuwm(br, tr);
++        v = __builtin_altivec_vsubuwm(v, bl);
++        __vector signed int vs = __builtin_altivec_vadduwm(
++            reinterpret_cast<__vector signed int>(v),
++            reinterpret_cast<__vector signed int>(tl));
++        __builtin_altivec_stvx(vs, 0, reinterpret_cast<void*>(sums));
++        rowData[x + 0] = (uint64_t(reciprocal) * sums[0] + (uint64_t(1) << 31)) >> 32;
++        rowData[x + 1] = (uint64_t(reciprocal) * sums[1] + (uint64_t(1) << 31)) >> 32;
++        rowData[x + 2] = (uint64_t(reciprocal) * sums[2] + (uint64_t(1) << 31)) >> 32;
++        rowData[x + 3] = (uint64_t(reciprocal) * sums[3] + (uint64_t(1) << 31)) >> 32;
++      }
++    }
++#endif
++    for (; x < size.width; x++) {
+       if (inSkipRectY && x > skipRect.x && x < skipRect.XMost()) {
+         x = skipRect.XMost() - 1;
+         // Trigger early jump on coming loop iterations, this will be reset

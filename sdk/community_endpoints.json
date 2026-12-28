@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "release": "10.8.5-OFC2-RC1",
+  "github": {
+    "url": "https://github.com/Jeff-Dauber/Open-Firmware-Crawler",
+    "label": "GitHub Repository & SDK",
+    "status": "live"
+  },
+  "landing_page": {
+    "url": "https://jeff-dauber.github.io/Open-Firmware-Crawler/",
+    "label": "Interactive Landing Page & BIOS Explorer",
+    "status": "live"
+  },
+  "community_dmg": {
+    "url": "https://archive.org/details/ofc-ml-ppc-10.8.5-ofc-2-rc-1",
+    "direct_dmg_url": "https://archive.org/download/ofc-ml-ppc-10.8.5-ofc-2-rc-1/OFC-ML-PPC-10.8.5-OFC2-RC1.dmg",
+    "torrent_url": "https://archive.org/download/ofc-ml-ppc-10.8.5-ofc-2-rc-1/ofc-ml-ppc-10.8.5-ofc-2-rc-1_archive.torrent",
+    "label": "10.8.5 OFC (v2 RC1) DMG (Internet Archive)",
+    "status": "live"
+  },
+  "patreon": {
+    "url": "https://www.patreon.com/c/OpenFirmwareCrawler",
+    "campaign_id": "17398735",
+    "label": "Support Open Firmware Crawler on Patreon",
+    "status": "live",
+    "firewall_policy": "100% voluntary hardware-lab support only; zero paywalls, zero gated builds, zero DMG/ROM links"
+  },
+  "bug_report": {
+    "endpoint": "https://api.ofc-project.invalid/v1/bugreport",
+    "method": "POST",
+    "status": "stub_rc2",
+    "fallback_local_dir": "~/Desktop/OFC_BugReports",
+    "scrub_by_default": [
+      "wifi_credentials",
+      "ssh_keys",
+      "serial_number",
+      "usernames"
+    ],
+    "fields": [
+      "model_id",
+      "bootrom_version",
+      "os_build",
+      "ofc_bios_version",
+      "ofc_net_version",
+      "ram_usable_mb",
+      "gpu_summary",
+      "thermal_snapshot",
+      "summary",
+      "repro_steps"
+    ]
+  },
+  "rom_upload": {
+    "endpoint": "https://api.ofc-project.invalid/v1/rom-upload",
+    "method": "POST",
+    "status": "stub_rc2",
+    "fallback_local_dir": "~/Desktop/OFC_ROM_Staged",
+    "require_explicit_consent": true,
+    "warn_contains_serial_and_vpd": true,
+    "hash_algorithm": "sha256",
+    "accepted_artifacts": [
+      "bootrom.bin",
+      "of_ram.bin",
+      "devicetree_manifest.jsonl",
+      "nvm_inventory_manifest.json"
+    ]
+  },
+  "package_repo": {
+    "manifest_url": "https://pkgs.ofc-project.invalid/10.8.5-OFC2-RC1/manifest.json",
+    "signature_url": "https://pkgs.ofc-project.invalid/10.8.5-OFC2-RC1/manifest.json.sig",
+    "mirror_urls": [],
+    "status": "parked_rc2",
+    "mode": "local_bundle_until_live",
+    "re_aim_required": true,
+    "signature_algorithm": "ed25519",
+    "pubkey_fingerprint": "PLACEHOLDER_ED25519_FINGERPRINT",
+    "hash_algorithm": "sha256",
+    "fallback_local_dir": "~/Desktop/OFC_Packages",
+    "requirements_doc": "docs/165_MC_Package_Hosting_and_ReAim_Requirements.md"
+  }
+}

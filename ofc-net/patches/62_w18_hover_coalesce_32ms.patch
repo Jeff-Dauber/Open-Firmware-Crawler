@@ -1,0 +1,181 @@
+# OFC-Net Wave 18 — 32 ms Leading+Trailing `:hover` Restyle Coalescing + mozjemalloc (128 B)
+# Applied in WSL2 source tree `/root/ofc_net_build_src` (non-git tree) and built into `obj-ofc-net-ppc-cross`.
+#
+# Summary of W18 changes:
+# 1. `.mozconfig`:
+#    - Added `ac_add_options --enable-jemalloc` (defines `MOZ_MEMORY=1`, `MOZ_MEMORY_DARWIN=1`).
+#    - `platform/memory/mozjemalloc/jemalloc.c:423` already carries patch `21_` (`CACHELINE_2POW=7` = 128 B PPC970 cache line).
+#    - `libmozglue.dylib` verified to contain `_jemalloc_darwin_init` at `__DATA,__mod_init_func[0]` (`0x000d92b0`),
+#      `_zone_malloc`, `_zone_calloc`, `_zone_memalign`, `_zone_valloc`, `_zone_good_size`, `_zone_destroy`,
+#      `_je_malloc`, `_jemalloc_stats`, `_jemalloc_purge_freed_pages`, `_jemalloc_free_dirty_pages`.
+#    - IMPORTANT DARWIN 10.5 NOTE: `jemalloc.c:5713` only enables `osx_use_jemalloc` when
+#      `default_zone->version` is 6 (10.6) or 8 (10.7). On OS X 10.5 (version 3), mozjemalloc
+#      deliberately falls back to Apple `szone` due to Mozilla Bug 702250 (crash in `ozone_size`),
+#      so `CACHELINE_2POW=7` only takes effect if `default_zone->version` is 6 or 8.
+# 2. Full TU rebuild with `platform/xpcom/glue/nsBaseHashtable.h` touched so patch `60_` single-lookup
+#    `GetOrInsert()` (`EntryType* ent = this->PutEntry(aKey); return ent->mData;`) applies across all TUs.
+# 3. `platform/dom/events/EventStateManager.h` & `platform/dom/events/EventStateManager.cpp`:
+#    - Leading+trailing 32 ms (~30 Hz, matching `layout.frame_rate=30`) coalescing for dynamic
+#      `NS_EVENT_STATE_HOVER` transitions:
+#      * First transition (or >= 32 ms since last update) applies immediately (0 ms latency).
+#      * Rapid transitions within 32 ms store `mPendingHoverContent` and arm a single-shot
+#        `nsITimer` (`delayMs` clamped `[4, 32]`) calling `sHoverCoalesceCallback`.
+#      * Returning to the currently hovered element (`newHover == mHoverContent`, e.g. A->B->A
+#        within 32 ms) cancels `mHoverCoalesceTimer` and clears `mPendingHoverContent` so B cannot
+#        get stuck hovered.
+#      * If timer creation or `InitWithFuncCallback` fails, fall through and apply immediately.
+#      * `StyleUserInput::None` (for `NS_EVENT_STATE_HOVER`), `newHover == nullptr`,
+#        `NotifyDestroyPresContext()`, `Shutdown()`, and `~EventStateManager()` cancel
+#        `mHoverCoalesceTimer`, clear `mPendingHoverContent`, and reset `mLastHoverUpdateTime`.
+#      * `sHoverCoalesceCallback` validates `!m_haveShutdown && mPresContext` and
+#        `pending->IsInComposedDoc()` before resetting `mLastHoverUpdateTime` and flushing.
+#      * `mPendingHoverContent` is registered in `NS_IMPL_CYCLE_COLLECTION(EventStateManager, ...)`.
+# 4. `basilisk/app/profile/basilisk.js`:
+#    - Added `pref("html5.flushtimer.initialdelay", 50);` and `pref("nglayout.initialpaint.delay", 50);`.
+#    - Verified preprocessed into `dist/OFC-Net.app/Contents/Resources/browser/defaults/preferences/basilisk.js`.
+# 5. Post-build fixes & sync:
+#    - Copied `tools/ofc_vidplay/ofc-vidplay` to `dist/OFC-Net.app/Contents/MacOS/ofc-vidplay` (mode 0755).
+#    - Rewrote `/root/ofc_ppc_cross/powerpc-apple-darwin10/lib/libatomic.1.dylib` ->
+#      `@executable_path/libatomic.1.dylib` in `toolkit/library/XUL`, `mozglue/build/libmozglue.dylib`,
+#      and `dist/OFC-Net.app/Contents/MacOS/libmozglue.dylib` (so `Contents/Resources/libmozglue.dylib`
+#      symlink target is also clean).
+
+--- a/platform/dom/events/EventStateManager.h
++++ b/platform/dom/events/EventStateManager.h
+@@ -1019,6 +1019,9 @@
+   nsCOMPtr<nsIContent> mActiveContent;
+   nsCOMPtr<nsIContent> mHoverContent;
++  // OFC-Net W18: Coalesce rapid :hover restyle storms to 32 ms (~30 Hz).
++  nsCOMPtr<nsIContent> mPendingHoverContent;
++  TimeStamp mLastHoverUpdateTime;
+   static nsCOMPtr<nsIContent> sDragOverContent;
+@@ -1071,6 +1074,9 @@
+   nsCOMPtr<nsITimer> mClickHoldTimer;
++  nsCOMPtr<nsITimer> mHoverCoalesceTimer;
++  void KillHoverCoalesceTimer();
++  static void sHoverCoalesceCallback(nsITimer* aTimer, void* aESM);
+   void CreateClickHoldTimer(nsPresContext* aPresContext,
+
+--- a/platform/dom/events/EventStateManager.cpp
++++ b/platform/dom/events/EventStateManager.cpp
+@@ -362,6 +362,7 @@
+   if (Prefs::ClickHoldContextMenu())
+     KillClickHoldTimer();
++  KillHoverCoalesceTimer();
+@@ -404,6 +405,8 @@
+ EventStateManager::Shutdown()
+ {
++  KillHoverCoalesceTimer();
++  mPendingHoverContent = nullptr;
++  mLastHoverUpdateTime = TimeStamp();
+   m_haveShutdown = true;
+   return NS_OK;
+ }
+@@ -439,6 +442,7 @@
+                          mActiveContent,
+                          mHoverContent,
++                         mPendingHoverContent,
+                          mURLTargetContent,
+@@ -1476,6 +1480,31 @@
+   if (mClickHoldTimer) {
+     mClickHoldTimer->Cancel();
+     mClickHoldTimer = nullptr;
+   }
+ }
++
++void
++EventStateManager::KillHoverCoalesceTimer()
++{
++  if (mHoverCoalesceTimer) {
++    mHoverCoalesceTimer->Cancel();
++    mHoverCoalesceTimer = nullptr;
++  }
++}
++
++void
++EventStateManager::sHoverCoalesceCallback(nsITimer* aTimer, void* aESM)
++{
++  RefPtr<EventStateManager> self = static_cast<EventStateManager*>(aESM);
++  if (!self) {
++    return;
++  }
++  self->mHoverCoalesceTimer = nullptr;
++  nsCOMPtr<nsIContent> pending = self->mPendingHoverContent.forget();
++  if (self->m_haveShutdown || !self->mPresContext) {
++    return;
++  }
++  if (pending && !pending->IsInComposedDoc()) {
++    pending = nullptr;
++  }
++  // Reset timestamp so SetContentState applies the trailing hover update now.
++  self->mLastHoverUpdateTime = TimeStamp();
++  self->SetContentState(pending, NS_EVENT_STATE_HOVER);
++}
+@@ -3560,6 +3589,8 @@
+ EventStateManager::NotifyDestroyPresContext(nsPresContext* aPresContext)
+ {
++  KillHoverCoalesceTimer();
++  mPendingHoverContent = nullptr;
++  mLastHoverUpdateTime = TimeStamp();
+   IMEStateManager::OnDestroyPresContext(aPresContext);
+@@ -5006,6 +5037,11 @@
+       if (ui->mUserInput == StyleUserInput::None) {
++        if (aState == NS_EVENT_STATE_HOVER) {
++          KillHoverCoalesceTimer();
++          mPendingHoverContent = nullptr;
++          mLastHoverUpdateTime = TimeStamp();
++        }
+         return false;
+       }
+@@ -5047,6 +5083,46 @@
+-      if (newHover != mHoverContent) {
++      if (newHover == mHoverContent) {
++        // Returning to the already-hovered element (A -> B -> A within 32 ms)
++        // must cancel any pending trailing update to B or B gets stuck hovered.
++        KillHoverCoalesceTimer();
++        mPendingHoverContent = nullptr;
++      } else {
++        // OFC-Net W18: Leading+trailing 32 ms coalesce on dynamic :hover swaps
++        // to cut CSS restyle storms on heavy CNN/Reddit DOM sweeps while keeping
++        // instant initial hover and guaranteed cleanup on null/teardown.
++        if (newHover && mPresContext && mPresContext->IsDynamic()) {
++          TimeStamp now = TimeStamp::NowLoRes();
++          if (!mLastHoverUpdateTime.IsNull()) {
++            double elapsedMs = (now - mLastHoverUpdateTime).ToMilliseconds();
++            if (elapsedMs >= 0.0 && elapsedMs < 32.0) {
++              mPendingHoverContent = newHover;
++              if (!mHoverCoalesceTimer) {
++                uint32_t delayMs = static_cast<uint32_t>(32.0 - elapsedMs);
++                if (delayMs < 4) {
++                  delayMs = 4;
++                } else if (delayMs > 32) {
++                  delayMs = 32;
++                }
++                mHoverCoalesceTimer = do_CreateInstance("@mozilla.org/timer;1");
++                if (mHoverCoalesceTimer) {
++                  nsresult rv = mHoverCoalesceTimer->InitWithFuncCallback(
++                    sHoverCoalesceCallback, this, delayMs,
++                    nsITimer::TYPE_ONE_SHOT);
++                  if (NS_FAILED(rv)) {
++                    mHoverCoalesceTimer = nullptr;
++                  }
++                }
++              }
++              if (mHoverCoalesceTimer) {
++                return true;
++              }
++              // Timer failed to arm: fall through and apply immediately.
++              mPendingHoverContent = nullptr;
++            }
++          }
++          KillHoverCoalesceTimer();
++          mPendingHoverContent = nullptr;
++          mLastHoverUpdateTime = now;
++        } else {
++          KillHoverCoalesceTimer();
++          mPendingHoverContent = nullptr;
++          mLastHoverUpdateTime = TimeStamp();
++        }
+         notifyContent1 = newHover;
+         notifyContent2 = mHoverContent;
+         mHoverContent = newHover;

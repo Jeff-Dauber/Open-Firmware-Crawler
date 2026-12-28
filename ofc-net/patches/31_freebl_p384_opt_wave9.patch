@@ -1,0 +1,18 @@
+diff --git a/security/nss/lib/freebl/Makefile b/security/nss/lib/freebl/Makefile
+index 0000000..0000000 100644
+--- a/security/nss/lib/freebl/Makefile
++++ b/security/nss/lib/freebl/Makefile
+@@ -777,6 +777,13 @@
+ 
+ ifeq ($(CPU_ARCH),ppc)
+ $(OBJDIR)/$(PROG_PREFIX)sha512$(OBJ_SUFFIX): CFLAGS += -funroll-loops -fpeel-loops
++# OFC-Net WP-3J: Override NSS Darwin.mk -O2/-Oz for fiat ECC curves
++# (Wave 8 TLS Thread 3 spent 14.6 s in fiat_secp384r1_divstep/inv).
++# Keeps secp384r1 ECDSA cert verification 100% enabled; PowerISA 2.01-safe.
++$(OBJDIR)/$(PROG_PREFIX)ecp_secp384r1$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops --param inline-unit-growth=10000 --param large-function-growth=10000
++$(OBJDIR)/$(PROG_PREFIX)ecp_secp256r1$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
++$(OBJDIR)/$(PROG_PREFIX)ecp_secp521r1$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
++$(OBJDIR)/$(PROG_PREFIX)ecp_25519$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
+ ifneq ($(NSS_DISABLE_ALTIVEC),1)
+ $(OBJDIR)/$(PROG_PREFIX)gcm-ppc$(OBJ_SUFFIX): CFLAGS += -maltivec
+ $(OBJDIR)/$(PROG_PREFIX)gcm$(OBJ_SUFFIX): CFLAGS += -maltivec

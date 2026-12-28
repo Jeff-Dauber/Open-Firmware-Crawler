@@ -1,0 +1,15 @@
+--- a/mozconfig-ofc-net-ppc970
++++ b/mozconfig-ofc-net-ppc970
+@@ -11,7 +11,11 @@ export HOST_CXX="/opt/local/libexec/gcc10-bootstrap/bin/g++ -B/opt/local/libexec
+ export AUTOCONF="/opt/local/bin/autoconf213"
+ export MAKE="/opt/local/bin/gmake"
+ export PKG_CONFIG="/opt/local/bin/pkg-config"
+-export LDFLAGS="-isysroot /Developer_PPC/SDKs/MacOSX10.5.sdk -L/opt/local/libexec/gcc10-bootstrap/lib/gcc/powerpc-apple-darwin10/10.5.0"
++# ld64-253.9 dead-stripping trims unreachable code/data sections to shrink Mach-O
++# binaries and reduce dyld ImageLoader::findExportedSymbol... lookup overhead.
++# NOTE: Pair with module-level -fvisibility=hidden / -Wl,-exported_symbols_list
++# only after verifying XPCOM / NS_EXPORT entry points remain exported.
++export LDFLAGS="-isysroot /Developer_PPC/SDKs/MacOSX10.5.sdk -L/opt/local/libexec/gcc10-bootstrap/lib/gcc/powerpc-apple-darwin10/10.5.0 -Wl,-dead_strip"
+ 
+ ac_add_options --enable-application=basilisk
+ ac_add_options --with-branding=basilisk/branding/ofc-net

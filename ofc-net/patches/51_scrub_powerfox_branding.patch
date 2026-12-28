@@ -1,0 +1,284 @@
+--- a/basilisk/confvars.sh
++++ b/basilisk/confvars.sh
+@@ -3,8 +3,8 @@
+ # License, v. 2.0. If a copy of the MPL was not distributed with this
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+-MOZ_APP_BASENAME=PowerFox
+-MOZ_APP_VENDOR=Jazzzny
++MOZ_APP_BASENAME=OFC-Net
++MOZ_APP_VENDOR="Open Firmware Crawler"
+ MOZ_PHOENIX=1
+ MOZ_AUSTRALIS=1
+ MC_BASILISK=1
+--- a/basilisk/app/application.ini
++++ b/basilisk/app/application.ini
+@@ -20,9 +20,9 @@
+ 
+ [App]
+ # Vendor=@MOZ_APP_VENDOR@
+-Vendor=Jazzzny
++Vendor=Open Firmware Crawler
+ # Name=@MOZ_APP_BASENAME@
+-Name=PowerFox
++Name=OFC-Net
+ RemotingName=@MOZ_APP_REMOTINGNAME@
+ #ifdef MOZ_APP_DISPLAYNAME
+ CodeName=@MOZ_APP_DISPLAYNAME@
+--- a/basilisk/branding/ofc-net/locales/en-US/brand.properties
++++ b/basilisk/branding/ofc-net/locales/en-US/brand.properties
+@@ -5,7 +5,7 @@
+ brandShorterName=OFC-Net
+ brandShortName=OFC-Net
+ brandFullName=OFC-Net
+-vendorShortName=Jazzzny
+-vendorFullName=Jazzzny
++vendorShortName=Open Firmware Crawler
++vendorFullName=Open Firmware Crawler
+ 
+ syncBrandShortName=Sync
+--- a/basilisk/branding/powerfox/locales/en-US/brand.properties
++++ b/basilisk/branding/powerfox/locales/en-US/brand.properties
+@@ -2,10 +2,10 @@
+ # License, v. 2.0. If a copy of the MPL was not distributed with this
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+-brandShorterName=PowerFox
+-brandShortName=PowerFox
+-brandFullName=PowerFox
+-vendorShortName=Jazzzny
+-vendorFullName=Jazzzny
++brandShorterName=OFC-Net
++brandShortName=OFC-Net
++brandFullName=OFC-Net
++vendorShortName=Open Firmware Crawler
++vendorFullName=Open Firmware Crawler
+ 
+ syncBrandShortName=Sync
+--- a/basilisk/branding/ofc-net/pref/basilisk-branding.js
++++ b/basilisk/branding/ofc-net/pref/basilisk-branding.js
+@@ -6,9 +6,9 @@
+ #filter emptyLines
+ 
+ // Set defines to construct URLs
+-#define BRANDING_BASEURL powerfox.org
++#define BRANDING_BASEURL localhost
+ #define BRANDING_SITEURL @BRANDING_BASEURL@
+-#define POWERFOX_UPDATER_BASEURL https://powerfox-updater.jazzzny.me
++#define POWERFOX_UPDATER_BASEURL 
+ 
+ // Shared Branding Preferences
+ // XXX: These should REALLY go back to application preferences
+@@ -16,25 +16,25 @@
+ 
+ // Branding Specific Preferences
+ pref("startup.homepage_override_url", "");
+-pref("startup.homepage_welcome_url", "https://powerfox.org/welcome.html");
++pref("startup.homepage_welcome_url", "");
+ pref("startup.homepage_welcome_url.additional", "");
+ 
+ // Version release notes
+-pref("app.releaseNotesURL", "@POWERFOX_UPDATER_BASEURL@/releases/latest");
++pref("app.releaseNotesURL", "");
+ 
+ // Vendor home page
+-pref("app.vendorURL", "https://powerfox.org");
++pref("app.vendorURL", "");
+ 
+-pref("app.update.url", "@POWERFOX_UPDATER_BASEURL@/update/6/%PRODUCT%/%VERSION%/%BUILD_ID%/%BUILD_TARGET%/%LOCALE%/%CHANNEL%/%OS_VERSION%/%DISTRIBUTION%/%DISTRIBUTION_VERSION%/update.xml");
++pref("app.update.url", "");
+ 
+ // URL user can browse to manually if for some reason all update installation
+ // attempts fail.
+-pref("app.update.url.manual", "@POWERFOX_UPDATER_BASEURL@/");
++pref("app.update.url.manual", "");
+ // A default value for the "More information about this update" link
+ // supplied in the "An update is available" page of the update wizard.
+-pref("app.update.url.details", "@POWERFOX_UPDATER_BASEURL@/releases/%VERSION%");
++pref("app.update.url.details", "");
+ 
+-// PowerFox updates are presented as manual downloads from GitHub releases.
++// OFC-Net updates are managed locally (no remote updater URL).
+-pref("app.update.enabled", true);
++pref("app.update.enabled", false);
+ pref("app.update.auto", false);
+ pref("app.update.staging.enabled", false);
+--- a/basilisk/branding/powerfox/pref/basilisk-branding.js
++++ b/basilisk/branding/powerfox/pref/basilisk-branding.js
+@@ -6,9 +6,9 @@
+ #filter emptyLines
+ 
+ // Set defines to construct URLs
+-#define BRANDING_BASEURL powerfox.org
++#define BRANDING_BASEURL localhost
+ #define BRANDING_SITEURL @BRANDING_BASEURL@
+-#define POWERFOX_UPDATER_BASEURL https://powerfox-updater.jazzzny.me
++#define POWERFOX_UPDATER_BASEURL 
+ 
+ // Shared Branding Preferences
+ // XXX: These should REALLY go back to application preferences
+@@ -16,25 +16,25 @@
+ 
+ // Branding Specific Preferences
+ pref("startup.homepage_override_url", "");
+-pref("startup.homepage_welcome_url", "https://powerfox.org/welcome.html");
++pref("startup.homepage_welcome_url", "");
+ pref("startup.homepage_welcome_url.additional", "");
+ 
+ // Version release notes
+-pref("app.releaseNotesURL", "@POWERFOX_UPDATER_BASEURL@/releases/latest");
++pref("app.releaseNotesURL", "");
+ 
+ // Vendor home page
+-pref("app.vendorURL", "https://powerfox.org");
++pref("app.vendorURL", "");
+ 
+-pref("app.update.url", "@POWERFOX_UPDATER_BASEURL@/update/6/%PRODUCT%/%VERSION%/%BUILD_ID%/%BUILD_TARGET%/%LOCALE%/%CHANNEL%/%OS_VERSION%/%DISTRIBUTION%/%DISTRIBUTION_VERSION%/update.xml");
++pref("app.update.url", "");
+ 
+ // URL user can browse to manually if for some reason all update installation
+ // attempts fail.
+-pref("app.update.url.manual", "@POWERFOX_UPDATER_BASEURL@/");
++pref("app.update.url.manual", "");
+ // A default value for the "More information about this update" link
+ // supplied in the "An update is available" page of the update wizard.
+-pref("app.update.url.details", "@POWERFOX_UPDATER_BASEURL@/releases/%VERSION%");
++pref("app.update.url.details", "");
+ 
+-// PowerFox updates are presented as manual downloads from GitHub releases.
++// OFC-Net updates are managed locally (no remote updater URL).
+-pref("app.update.enabled", true);
++pref("app.update.enabled", false);
+ pref("app.update.auto", false);
+ pref("app.update.staging.enabled", false);
+--- a/basilisk/base/content/aboutDialog.xul
++++ b/basilisk/base/content/aboutDialog.xul
+@@ -128,7 +128,7 @@
+           </description>
+ #else
+           <description class="text-blurb" id="communityDesc">
+-			  PowerFox Browser by Jazzzny
++			  OFC-Net Browser by Open Firmware Crawler
+           </description>
+           <description class="text-blurb" id="contributeDesc">
+               This browser was made possible thanks to the efforts of dbsoft, Cameron Kaiser of TenFourFox, <label class="text-link" href="https://basilisk-browser.org/">the Basilisk Browser team</label>, and Mozilla developers. Learn <label class="text-link" useoriginprincipal="true" href="about:credits">who contributed</label> to this software.
+--- a/basilisk/components/preferences/in-content/preferences.xul
++++ b/basilisk/components/preferences/in-content/preferences.xul
+@@ -172,10 +172,10 @@
+                     class="category"
+                     value="panePowerfox"
+                     helpTopic="prefs-powerfox"
+-                    tooltiptext="PowerFox"
+-                    align="center">
+-        <image class="category-icon"/>
+-        <label class="category-name" flex="1">PowerFox</label>
++                    tooltiptext="OFC-Net"
++                    align="center">
++        <image class="category-icon"/>
++        <label class="category-name" flex="1">OFC-Net</label>
+       </richlistitem>
+     </richlistbox>
+ 
+--- a/basilisk/components/preferences/in-content/powerfox.xul
++++ b/basilisk/components/preferences/in-content/powerfox.xul
+@@ -33,7 +33,7 @@
+       class="header"
+       hidden="true"
+       data-category="panePowerfox">
+-  <label class="header-name" flex="1">PowerFox</label>
++  <label class="header-name" flex="1">OFC-Net</label>
+   <button class="help-button"
+           aria-label="&helpButton.label;"/>
+ </hbox>
+--- a/basilisk/locales/en-US/chrome/browser/PowerFox.dtd
++++ b/basilisk/locales/en-US/chrome/browser/PowerFox.dtd
+@@ -1,7 +1,7 @@
+ <!ENTITY TFFuserAgent.title	"User Agent">
+ <!ENTITY TFFuserAgent.prompt	"Set user agent to current version of Firefox">
+ <!ENTITY TFFuserAgent.prompt2	"Select user agent string to use:">
+-<!ENTITY TFFuserAgent.default	"PowerFox (default)">
++<!ENTITY TFFuserAgent.default	"OFC-Net (default)">
+ 
+ <!ENTITY TFFpdfViewMode.title	"PDF Viewing">
+ <!ENTITY TFFpdfViewMode.prompt	"Use built-in PDF viewer (slower but safer)">
+--- a/basilisk/locales/en-US/chrome/browser/PowerFox.properties
++++ b/basilisk/locales/en-US/chrome/browser/PowerFox.properties
+@@ -1,7 +1,7 @@
+ TFFuserAgent.title.p	= User Agent
+ TFFuserAgent.prompt.p	= Set user agent to current version of Firefox
+ TFFuserAgent.prompt2.p	= Select user agent string to use:
+-TFFuserAgent.default.p	= PowerFox (default)
++TFFuserAgent.default.p	= OFC-Net (default)
+ 
+ TFFpdfViewMode.title.p	= PDF Viewing
+ TFFpdfViewMode.prompt.p	= Use built-in PDF viewer (slower but safer)
+--- a/basilisk/locales/en-US/chrome/overrides/appstrings.properties
++++ b/basilisk/locales/en-US/chrome/overrides/appstrings.properties
+@@ -3,25 +3,25 @@
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+ malformedURI=The URL is not valid and cannot be loaded.
+-fileNotFound=PowerFox can’t find the file at %S.
++fileNotFound=OFC-Net can’t find the file at %S.
+ fileAccessDenied=The file at %S is not readable.
+-dnsNotFound=PowerFox can’t find the server at %S.
+-unknownProtocolFound=PowerFox doesn’t know how to open this address, because one of the following protocols (%S) isn’t associated with any program or is not allowed in this context.
++dnsNotFound=OFC-Net can’t find the server at %S.
++unknownProtocolFound=OFC-Net doesn’t know how to open this address, because one of the following protocols (%S) isn’t associated with any program or is not allowed in this context.
+ connectionFailure=Firefox can’t establish a connection to the server at %S.
+ netInterrupt=The connection to %S was interrupted while the page was loading.
+ netTimeout=The server at %S is taking too long to respond.
+-redirectLoop=PowerFox has detected that the server is redirecting the request for this address in a way that will never complete.
++redirectLoop=OFC-Net has detected that the server is redirecting the request for this address in a way that will never complete.
+ ## LOCALIZATION NOTE (confirmRepostPrompt): In this item, don’t translate "%S"
+ confirmRepostPrompt=To display this page, %S must send information that will repeat any action (such as a search or order confirmation) that was performed earlier.
+ resendButton.label=Resend
+-unknownSocketType=PowerFox doesn’t know how to communicate with the server.
++unknownSocketType=OFC-Net doesn’t know how to communicate with the server.
+ netReset=The connection to the server was reset while the page was loading.
+ notCached=This document is no longer available.
+-netOffline=PowerFox is currently in offline mode and can’t browse the Web.
++netOffline=OFC-Net is currently in offline mode and can’t browse the Web.
+ isprinting=The document cannot change while Printing or in Print Preview.
+-deniedPortAccess=This address uses a network port which is normally used for purposes other than Web browsing. PowerFox has canceled the request for your protection.
+-proxyResolveFailure=PowerFox is configured to use a proxy server that can’t be found.
+-proxyConnectFailure=PowerFox is configured to use a proxy server that is refusing connections.
++deniedPortAccess=This address uses a network port which is normally used for purposes other than Web browsing. OFC-Net has canceled the request for your protection.
++proxyResolveFailure=OFC-Net is configured to use a proxy server that can’t be found.
++proxyConnectFailure=OFC-Net is configured to use a proxy server that is refusing connections.
+ contentEncodingError=The page you are trying to view cannot be shown because it uses an invalid or unsupported form of compression.
+ unsafeContentType=The page you are trying to view cannot be shown because it is contained in a file type that may not be safe to open. Please contact the website owners to inform them of this problem.
+ externalProtocolTitle=External Protocol Request
+@@ -35,9 +35,9 @@
+ deceptiveBlocked=This web page at %S has been reported as a deceptive site and has been blocked based on your security preferences.
+ cspBlocked=This page has a content security policy that prevents it from being loaded in this way.
+ corruptedContentErrorv2=The site at %S has experienced a network protocol violation that cannot be repaired.
+-remoteXUL=This page uses an unsupported technology that is no longer available by default in PowerFox.
++remoteXUL=This page uses an unsupported technology that is no longer available by default in OFC-Net.
+ ## LOCALIZATION NOTE (sslv3Used) - Do not translate "%S".
+-sslv3Used=PowerFox cannot guarantee the safety of your data on %S because it uses SSLv3, a broken security protocol.
++sslv3Used=OFC-Net cannot guarantee the safety of your data on %S because it uses SSLv3, a broken security protocol.
+ ## LOCALIZATION NOTE (weakCryptoUsed) - Do not translate "%S".
+-weakCryptoUsed=The owner of %S has configured their website improperly. To protect your information from being stolen, PowerFox has not connected to this website.
++weakCryptoUsed=The owner of %S has configured their website improperly. To protect your information from being stolen, OFC-Net has not connected to this website.
+ inadequateSecurityError=The website tried to negotiate an inadequate level of security.
+--- a/basilisk/app/profile/basilisk.js
++++ b/basilisk/app/profile/basilisk.js
+@@ -62,7 +62,7 @@
+ pref("extensions.getAddons.getWithPerformance.url", "https://@AM_DOMAIN@/?component=integration&type=internal&request=get&addonguid=%IDS%&os=%OS%&version=%VERSION%");
+ pref("extensions.getAddons.search.browseURL", "https://@AM_DOMAIN@/search/?terms=%TERMS%");
+ pref("extensions.getAddons.search.url", "https://@AM_DOMAIN@/?component=integration&type=internal&request=search&q=%TERMS%&locale=%LOCALE%&os=%OS%&version=%VERSION%");
+-pref("extensions.webservice.discoverURL", "https://powerfox.org/addons-in-browser.html");
++pref("extensions.webservice.discoverURL", "");
+ pref("extensions.getAddons.recommended.url", "https://@AM_DOMAIN@/?component=integration&type=internal&request=recommended&locale=%LOCALE%&os=%OS%");
+ pref("extensions.getAddons.browseAddons", "http://@AM_DOMAIN@/");
+ pref("extensions.getAddons.recommended.browseURL", "https://@AM_DOMAIN@/?component=integration&type=external&request=recommended");
+@@ -956,7 +956,7 @@
+ pref("app.support.e10sAccessibilityUrl", "https://support.mozilla.org/1/firefox/%VERSION%/%OS%/%LOCALE%/accessibility-ppt");
+ 
+ // base url for web-based feedback pages
+-pref("app.feedback.baseURL", "https://powerfox.org");
++pref("app.feedback.baseURL", "");
+ 
+ // Name of alternate about: page for certificate errors (when undefined, defaults to about:neterror)
+ pref("security.alternate_certificate_error_page", "certerror");

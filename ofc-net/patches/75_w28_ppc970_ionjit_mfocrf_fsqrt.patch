@@ -1,0 +1,26 @@
+# OFC-Net v2.28.0 (Wave 28) — Enable _PPC970_ IonJIT/Baseline Fastpaths under GCC 12.4
+#
+# Root cause: FSF powerpc-apple-darwin10-g++ 12.4.0 with -mcpu=7450 -mtune=970 does NOT
+# define Apple's legacy _PPC970_ macro, silently disabling:
+#   - MacroAssembler-ppc.h: MFCR0(x) -> mfocrf(x,cr0) (was serializing mfcr)
+#   - CodeGenerator-ppc.cpp: FPRSqrt -> hardware fsqrt (was 6x mtfsb0 + Newton-Raphson)
+#   - MacroAssembler-ppc.h/.cpp: G5 dispatch-group NOPs separating stw->lfd
+#   - Assembler-ppc.cpp: PowerISA 2.01 at-bit branch hints
+#
+# Build flags paired with this patch for js/src IonJIT TUs (10/23/24):
+#   -O2 -mcpu=7450 -mtune=970 -maltivec -mpowerpc-gpopt -mpowerpc-gfxopt -D_PPC970_=1 -DOFC_PPC970_JIT=1
+# Note: preserves 32-bit Darwin ABI (-mcpu=7450) while enabling PPC970 opcodes and XUL ppc970 subtype.
+--- /root/ofc_net_build_src/platform/js/src/jit/osxppc/Assembler-ppc.h.pre_v228_bak	2026-12-22 08:50:32.000000000 -0800
++++ /root/ofc_net_build_src/platform/js/src/jit/osxppc/Assembler-ppc.h	2026-12-26 12:35:47.704050785 -0800
+@@ -7,6 +7,11 @@
+ #ifndef jit_ppc_Assembler_ppc_h
+ #define jit_ppc_Assembler_ppc_h
+ 
++/* OFC-Net v2.28: enable PPC970 IonJIT/Baseline fastpaths (mfocrf, fsqrt, G5 LHS NOPs, PowerISA 2.01 hints) */
++#if (defined(_ARCH_PWR4) || defined(_ARCH_PPCSQ) || defined(__PPC970__) || defined(OFC_PPC970_JIT)) && !defined(_PPC970_)
++#define _PPC970_ 1
++#endif
++
+ /*
+ 
+    IonPower (C)2015 Contributors to TenFourFox. All rights reserved.

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.ofc.ytbridge</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/local/bin/python3.12</string>
+		<string>/usr/local/ofc/ofc_yt_bridge.py</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>OFC_YTDLP_BIN</key>
+		<string>/usr/local/bin/yt-dlp</string>
+		<key>PATH</key>
+		<string>/usr/local/bin:/opt/ofc_ports/bin:/opt/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>/tmp/ofc_yt_bridge.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>/tmp/ofc_yt_bridge.err.log</string>
+</dict>
+</plist>

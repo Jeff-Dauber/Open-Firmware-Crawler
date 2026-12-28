@@ -1,0 +1,16 @@
+diff --git a/mozconfig-ofc-net-ppc970 b/mozconfig-ofc-net-ppc970
+--- a/mozconfig-ofc-net-ppc970
++++ b/mozconfig-ofc-net-ppc970
+@@ -24,6 +24,11 @@
+ # Native PPC970MP tuning (32-bit ABI: use -mcpu=7450 to avoid GCC 10.5.0
+ # -mcpu=970 TARGET_POWERPC64 miscompilation that emits `li r4,0` for stack
+ # addresses at -O2/-O3, while keeping -mtune=970 scheduling and -maltivec SIMD)
+-ac_add_options --enable-optimize="-O2 -mcpu=7450 -mtune=970 -maltivec"
++# WP-3B note: audit confirmed zero `-Os` in platform/**/moz.build; GCC 12.4.0
++# emits Darwin PPC `saveGPR`/`restGPRx` stubs via `rs6000_savres_strategy`
++# even at `-O2`. `-msave-restore` is RISC-V only (NOT valid on rs6000).
++# Use `-O3` to cut call-frame pressure; full stub removal requires forcing
++# `SAVE_INLINE_GPRS | REST_INLINE_GPRS` in GCC `rs6000-logue.cc` (or A/B `-mmultiple`).
++ac_add_options --enable-optimize="-O3 -mcpu=7450 -mtune=970 -maltivec"
+ ac_add_options --disable-debug
+ ac_add_options --disable-debug-symbols

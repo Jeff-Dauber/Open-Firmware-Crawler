@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open Firmware Crawler (OFC v2.4) — PowerPC Mac Modernization &amp; Hardware SDK</title>
+  <style>
+    :root {
+      --bg: #070d17;
+      --bg-2: #0c1524;
+      --card: #0f1b2d;
+      --line: #1e3350;
+      --text: #e2ecf8;
+      --muted: #8ea5c2;
+      --cyan: #00e5ff;
+      --cyan-dim: rgba(0, 229, 255, 0.14);
+      --green: #22c55e;
+      --green-dim: rgba(34, 197, 94, 0.14);
+      --amber: #f59e0b;
+      --violet: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: radial-gradient(1200px 600px at 15% -10%, rgba(0,229,255,0.09), transparent 60%),
+                  radial-gradient(900px 500px at 90% 5%, rgba(167,139,250,0.08), transparent 55%),
+                  var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.55;
+    }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 0 22px; }
+    header.nav {
+      position: sticky; top: 0; z-index: 40;
+      backdrop-filter: blur(10px);
+      background: rgba(7, 13, 23, 0.86);
+      border-bottom: 1px solid var(--line);
+    }
+    .nav-inner {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; padding: 12px 0; flex-wrap: wrap;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+      font-family: var(--mono); font-weight: 700; letter-spacing: 0.04em; color: var(--text);
+    }
+    .brand-dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--cyan); box-shadow: 0 0 12px var(--cyan);
+    }
+    .nav-links { display: flex; gap: 16px; font-size: 0.9rem; flex-wrap: wrap; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--cyan); text-decoration: none; }
+
+    .hero { padding: 64px 0 40px; }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 12px; border-radius: 999px;
+      border: 1px solid rgba(34,197,94,0.4); background: var(--green-dim);
+      color: #86efac; font-family: var(--mono); font-size: 0.78rem;
+      margin-bottom: 18px;
+    }
+    h1 {
+      margin: 0 0 14px; font-size: clamp(2.1rem, 4.4vw, 3.4rem);
+      line-height: 1.08; letter-spacing: -0.02em;
+    }
+    h1 span { color: var(--cyan); }
+    .lead {
+      max-width: 780px; margin: 0 0 28px;
+      color: var(--muted); font-size: 1.08rem;
+    }
+    .cta-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 34px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 10px 18px; border-radius: 8px; font-weight: 600; font-size: 0.92rem;
+      border: 1px solid var(--line); background: var(--card); color: var(--text);
+      transition: border-color .15s, transform .15s;
+    }
+    .btn:hover { border-color: var(--cyan); text-decoration: none; transform: translateY(-1px); }
+    .btn-primary {
+      background: linear-gradient(135deg, rgba(0,229,255,0.2), rgba(0,145,255,0.18));
+      border-color: var(--cyan); color: #e8fcff;
+    }
+
+    .metrics {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 14px; margin-bottom: 18px;
+    }
+    .metric {
+      background: var(--card); border: 1px solid var(--line);
+      border-radius: 12px; padding: 16px 18px;
+    }
+    .metric .val {
+      font-family: var(--mono); font-size: 1.55rem; font-weight: 700; color: var(--cyan);
+    }
+    .metric .val.green { color: var(--green); }
+    .metric .lbl { font-size: 0.84rem; color: var(--muted); margin-top: 4px; }
+
+    section { padding: 44px 0; border-top: 1px solid rgba(30,51,80,0.6); }
+    h2 {
+      margin: 0 0 8px; font-size: 1.65rem; letter-spacing: -0.01em;
+    }
+    .sec-sub { margin: 0 0 24px; color: var(--muted); max-width: 780px; }
+
+    .gallery {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 18px;
+    }
+    .shot {
+      background: var(--card); border: 1px solid var(--line);
+      border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;
+      transition: border-color .15s, transform .15s;
+    }
+    .shot:hover { border-color: var(--cyan); transform: translateY(-2px); }
+    .shot img {
+      width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top;
+      display: block; cursor: zoom-in; background: #040810;
+    }
+    .shot figcaption { padding: 13px 16px; }
+    .shot .title { font-weight: 600; font-size: 0.96rem; margin-bottom: 4px; }
+    .shot .desc { font-size: 0.84rem; color: var(--muted); }
+
+    .bios-shell {
+      background: var(--card); border: 1px solid var(--line);
+      border-radius: 14px; overflow: hidden;
+    }
+    .bios-tabs {
+      display: flex; gap: 6px; padding: 10px 12px; overflow-x: auto;
+      background: var(--bg-2); border-bottom: 1px solid var(--line);
+    }
+    .bios-tab {
+      flex: 0 0 auto; border: 1px solid var(--line); background: transparent;
+      color: var(--muted); font-family: var(--mono); font-size: 0.82rem;
+      padding: 7px 12px; border-radius: 7px; cursor: pointer;
+    }
+    .bios-tab:hover { color: var(--text); border-color: #355780; }
+    .bios-tab.active {
+      color: #051018; background: var(--cyan); border-color: var(--cyan); font-weight: 700;
+    }
+    .bios-stage { padding: 16px; background: #040810; }
+    .bios-stage img {
+      width: 100%; max-height: 620px; object-fit: contain;
+      display: block; margin: 0 auto; border-radius: 6px; cursor: zoom-in;
+      border: 1px solid #162840;
+    }
+    .bios-meta {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--line);
+      background: var(--bg-2); font-size: 0.9rem;
+    }
+    .bios-meta code {
+      font-family: var(--mono); color: var(--cyan); background: var(--cyan-dim);
+      padding: 2px 7px; border-radius: 5px; font-size: 0.8rem;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; }
+    .panel {
+      background: var(--card); border: 1px solid var(--line);
+      border-radius: 12px; padding: 20px;
+    }
+    .panel h3 { margin: 0 0 10px; font-size: 1.05rem; color: #e8f3ff; }
+    .panel ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 0.9rem; }
+    .panel li { margin-bottom: 6px; }
+    code {
+      font-family: var(--mono); font-size: 0.84em;
+      background: rgba(14, 30, 52, 0.9); border: 1px solid rgba(40,68,104,0.55);
+      border-radius: 4px; padding: 1px 5px; color: #a5e8ff;
+    }
+
+    table {
+      width: 100%; border-collapse: collapse; font-size: 0.89rem;
+      background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+      overflow: hidden;
+    }
+    th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--line); }
+    th {
+      background: var(--bg-2); color: var(--muted); font-family: var(--mono);
+      font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em;
+    }
+    tr:last-child td { border-bottom: 0; }
+    .pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      font-family: var(--mono); font-size: 0.74rem; font-weight: 600;
+    }
+    .pill-ok { background: var(--green-dim); color: #86efac; border: 1px solid rgba(34,197,94,0.4); }
+    .pill-warn { background: rgba(245,158,11,0.14); color: #fcd34d; border: 1px solid rgba(245,158,11,0.35); }
+    .pill-info { background: var(--cyan-dim); color: #7ceeff; border: 1px solid rgba(0,229,255,0.35); }
+
+    .docs-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .doc-card {
+      display: block; background: var(--card); border: 1px solid var(--line);
+      border-radius: 10px; padding: 14px 16px; color: var(--text);
+      transition: border-color .15s;
+    }
+    .doc-card:hover { border-color: var(--cyan); text-decoration: none; }
+    .doc-card .name { font-family: var(--mono); font-size: 0.84rem; color: var(--cyan); word-break: break-word; }
+    .doc-card .note { font-size: 0.81rem; color: var(--muted); margin-top: 5px; }
+
+    footer {
+      border-top: 1px solid var(--line); padding: 30px 0 44px;
+      color: var(--muted); font-size: 0.83rem; background: var(--bg-2);
+    }
+    footer p { margin: 6px 0; }
+
+    .lightbox {
+      position: fixed; inset: 0; z-index: 100; display: none;
+      align-items: center; justify-content: center; flex-direction: column;
+      background: rgba(3, 7, 14, 0.92); padding: 20px; cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img { max-width: 96vw; max-height: 86vh; border: 1px solid var(--cyan); border-radius: 8px; }
+    .lightbox .cap { margin-top: 10px; color: var(--text); font-size: 0.92rem; text-align: center; }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav-inner">
+      <div class="brand"><span class="brand-dot"></span>OPEN FIRMWARE CRAWLER // OFC v2.4</div>
+      <nav class="nav-links">
+        <a href="#gallery">Screenshots</a>
+        <a href="#bios">OFC-BIOS v2.2.0</a>
+        <a href="#stack">Stack &amp; SDK</a>
+        <a href="#hardware">Hardware</a>
+        <a href="#docs">Documentation</a>
+        <a href="https://www.patreon.com/c/OpenFirmwareCrawler" target="_blank" rel="noopener">Support Lab</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="eyebrow">10.8.5 OFC (v2 RC1) · 12F45-OFC2-RC1 · OFC-BIOS v2.2.0 · OFC-Net v2.29.0</div>
+      <h1>Reviving <span>PowerPC Macs</span> from Bare Metal to Modern Desktop</h1>
+      <p class="lead">
+        <strong>Open Firmware Crawler (OFC)</strong> is an open, hardware-in-the-loop modernization suite and
+        <strong>community SDK for AI-assisted PowerPC Mac development</strong> (<code>PowerMac11,2</code> G5 Quad,
+        <code>PowerMac12,1</code> iMac G5, and compatible G5 hardware) — spanning zero-touch UDP firmware control, an
+        8-tab graphical virtual BootROM, kernel stability &amp; thermal protection for Mac OS X <code>10.8.5 OFC (v2 RC1)</code>,
+        a G5 <code>-O3</code> AltiVec browser, dual reproducible build systems, and machine-consumable SDK specs for AI coding
+        agents and human developers alike.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://archive.org/details/ofc-ml-ppc-10.8.5-ofc-2-rc-1" target="_blank" rel="noopener">Download 10.8.5 RC1 DMG (Internet Archive)</a>
+        <a class="btn" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/OFC_QUICKSTART_GUIDE.md">Quick Start Guide</a>
+        <a class="btn" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/FEATURES_AND_HIGHLIGHTS.md">Features &amp; Highlights</a>
+        <a class="btn" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/sdk/OFC_AI_AGENT_SDK_REFERENCE.md">AI-Agent SDK v2.4</a>
+        <a class="btn" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/docs/205_OFC_10_8_5_Base_vs_RC1_File_By_File_Changelist.md">Base vs. RC1 Changelist</a>
+      </div>
+      <p style="margin: -18px 0 26px; font-size: 0.84rem; color: var(--muted);">
+        <code>OFC-ML-PPC-10.8.5-OFC2-RC1.dmg</code> (5.55 GiB) ·
+        <a href="https://archive.org/download/ofc-ml-ppc-10.8.5-ofc-2-rc-1/OFC-ML-PPC-10.8.5-OFC2-RC1.dmg" target="_blank" rel="noopener">Direct DMG</a> ·
+        <a href="https://archive.org/download/ofc-ml-ppc-10.8.5-ofc-2-rc-1/ofc-ml-ppc-10.8.5-ofc-2-rc-1_archive.torrent" target="_blank" rel="noopener">Torrent</a> ·
+        <code>SHA-256: 33868cc1…5872</code>
+      </p>
+
+      <div class="metrics">
+        <div class="metric">
+          <div class="val">70.84 ms</div>
+          <div class="lbl">OFC-Net v2.29.0 geomean (<strong>25.4% faster</strong> than PowerFox 26.4.1)</div>
+        </div>
+        <div class="metric">
+          <div class="val green">0 drops</div>
+          <div class="lbl">Native in-browser YouTube (4,975 / 4,102 decoded frames @ 63°C)</div>
+        </div>
+        <div class="metric">
+          <div class="val">254–561 KB/s</div>
+          <div class="lbl">OFC-Link UDP :4242 live firmware RPC &amp; ROM extraction</div>
+        </div>
+        <div class="metric">
+          <div class="val">8 tabs</div>
+          <div class="lbl">OFC-BIOS v2.2.0 graphical BootROM UI (51,334 B Forth)</div>
+        </div>
+        <div class="metric">
+          <div class="val green">100% free</div>
+          <div class="lbl">No paywalls, no gated builds, local LAN / offline-first</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="gallery">
+      <h2>Live Hardware Screenshots</h2>
+      <p class="sec-sub">Captured directly from a Power Mac G5 Quad (<code>PowerMac11,2</code>, 6 GB DDR2) running <code>10.8.5 OFC (v2 RC1)</code>, <code>OFC-BIOS v2.2.0</code>, and <code>OFC Mission Control v2.4</code>. Click any image to zoom.</p>
+      <div class="gallery">
+        <figure class="shot">
+          <img src="../assets/screenshots/02_ofc_net_v2_29_0_native_youtube_and_companion.png" alt="OFC-Net v2.29.0 playing native in-browser YouTube alongside OFC-Companion HUD" data-cap="OFC-Net v2.29.0 — Native in-browser YouTube playback (zero :4255 bridge, zero popout) with live OFC-Companion v2.1.2 HUD (66.9°C, NET :4256 UP).">
+          <figcaption>
+            <div class="title">OFC-Net v2.29.0 + Native In-Browser YouTube</div>
+            <div class="desc">Full-tree G5 <code>-O3</code> AltiVec <code>e10s</code> build, store-mode <code>omni.ja</code>, <code>NET :4256 UP</code>, zero dropped frames.</div>
+          </figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="../assets/screenshots/01_ofc_companion_expanded_desktop.png" alt="OFC-Companion v2.1.2 expanded desktop HUD widget" data-cap="OFC-Companion v2.1.2 — Draggable, collapsible, pinnable PPC32 Cocoa desktop HUD synced 2-way with Mission Control (:4250 &lt;-&gt; :4249).">
+          <figcaption>
+            <div class="title">OFC-Companion v2.1.2 Desktop HUD</div>
+            <div class="desc">Zero-fork IOKit per-core temps, power draw, LCS pump tach, RAM disk, crash vault, and 1.25 GHz safe lock.</div>
+          </figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="../assets/screenshots/03_ofc_mission_control_v2_4_osx_fullscreen.png" alt="OFC Mission Control v2.4 connected to Mac OS X 10.8.5" data-cap="OFC Mission Control v2.4 — Host control plane connected over SSH :22 + Companion :4250 with per-core silicon telemetry and debuggers.">
+          <figcaption>
+            <div class="title">OFC Mission Control v2.4 (OS X Mode)</div>
+            <div class="desc">Per-core thermal/Vcore/Idd telemetry, SMU fan bars, Mach/KDP debuggers, safe cooldown reboot, and 2×3 service matrix.</div>
+          </figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="../assets/screenshots/12_ofc_mission_control_v2_4_openfirmware_fullscreen.png" alt="OFC Mission Control v2.4 connected to bare-metal Open Firmware over UDP 4242" data-cap="OFC Mission Control v2.4 — Bare-metal Open Firmware mode over Gigabit UDP :4242 (1.5 ms RTT, 765 polls, live VRAM mirror ready).">
+          <figcaption>
+            <div class="title">OFC Mission Control v2.4 (Open Firmware Mode)</div>
+            <div class="desc">Zero-touch <code>OFC-Link</code> UDP <code>:4242</code> telemetry, 1.25 GHz SCOM floor, on-demand Telnet <code>:23</code>, and NetBoot <code>:67/:69</code>.</div>
+          </figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="../assets/screenshots/13_ofc_quad_527f1_bootrom_kudos_vram.png" alt="Bare-metal G5 Quad 5.2.7f1 VRAM capture of BootROM : kudos credits" data-cap="Bare-Metal VRAM Capture — Live : kudos (0xFF9BC4E8) output from PowerMac11,2 Open Firmware 5.2.7f1 crediting all 14 Apple BootROM engineers (captured via capture_ofc_vram_screens.py).">
+          <figcaption>
+            <div class="title">BootROM <code>: kudos</code> Credits (<code>0xFF9BC4E8</code>)</div>
+            <div class="desc">Lossless <code>1280×800×8bpp</code> GeForce 6600 VRAM capture straight from live <code>5.2.7f1</code> Open Firmware over UDP <code>:4242</code>.</div>
+          </figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="../assets/screenshots/14_ofc_quad_527f1_hidden_easter_eggs_vram.png" alt="Bare-metal G5 Quad 5.2.7f1 VRAM capture of hidden Forth words and Easter eggs" data-cap="Bare-Metal VRAM Capture — Live (see) decompilations of about, smu-reduce-power, nt-hack?, check-calibration, Dumpster, JC150, and Ctrl+Cmd+Opt+O+F.">
+          <figcaption>
+            <div class="title">Hidden <code>5.2.7f1</code> Easter Eggs &amp; Hooks</div>
+            <div class="desc">Live <code>(see)</code> captures of <code>smu-reduce-power</code>, <code>nt-hack?</code>, <code>ignore-calibration-check</code>, <code>### Dumpster ###</code>, and <code>JC150</code>.</div>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="bios">
+      <h2>Interactive <code>OFC-BIOS v2.2.0</code> Explorer</h2>
+      <p class="sec-sub">Real <code>1280×800×8bpp</code> framebuffer captures from all 8 tabs of <code>OFC-BIOS v2.2.0</code> running on bare-metal Open Firmware <code>5.2.7f1</code>. Use the buttons or keys <code>1</code>–<code>8</code>.</p>
+      <div class="bios-shell">
+        <div class="bios-tabs" role="tablist" aria-label="OFC-BIOS tabs">
+          <button class="bios-tab active" data-tab="0" role="tab">[F1] System</button>
+          <button class="bios-tab" data-tab="1" role="tab">[F2] Boot</button>
+          <button class="bios-tab" data-tab="2" role="tab">[F3] Thermal</button>
+          <button class="bios-tab" data-tab="3" role="tab">[F4] Mem/SPD</button>
+          <button class="bios-tab" data-tab="4" role="tab">[F5] CPU/OC</button>
+          <button class="bios-tab" data-tab="5" role="tab">[F6] PCIe/IO</button>
+          <button class="bios-tab" data-tab="6" role="tab">[F7] Net/Diag</button>
+          <button class="bios-tab" data-tab="7" role="tab">[F8] README</button>
+        </div>
+        <div class="bios-stage">
+          <img id="bios-img" src="../assets/screenshots/04_ofc_bios_f1_system_dtmap.png" alt="OFC-BIOS F1 System Device-Tree Topology" data-cap="[F1] System — Live Open Firmware device-tree &amp; OFC-Link topology map with DT node inspector.">
+        </div>
+        <div class="bios-meta">
+          <span id="bios-caption">Live Open Firmware device-tree &amp; OFC-Link topology map with real-time node inspector and <code>6,144 MB</code> RAM readout.</span>
+          <code id="bios-file">04_ofc_bios_f1_system_dtmap.png</code>
+        </div>
+      </div>
+    </section>
+
+    <section id="stack">
+      <h2>Platform Architecture &amp; Community AI-Assisted Dev SDK</h2>
+      <p class="sec-sub">An open SDK (<code>v2.4</code>) engineered so AI coding agents and human developers can build, profile, debug, and reverse-engineer on real Power Mac silicon with clean wire protocols and reproducible cross/native build recipes.</p>
+      <div class="grid-2">
+        <div class="panel">
+          <h3>Boot-to-Desktop Modernization</h3>
+          <ul>
+            <li><strong>42-Byte <code>nvramrc</code> PowerTune Cure:</strong> Preserves <code>PPC970MP</code> <code>1.25 GHz</code> safe-boot SCOM writes on both install and stock restore.</li>
+            <li><strong>Kernel Stability &amp; Boot Splash:</strong> Patches <code>sAutounloadEnabled=0</code>, <code>sUnloadEnabled=0</code>, and the 12-byte 8bpp <code>_vc_blit_rect</code> spinner fix.</li>
+            <li><strong>Adaptive Thermal Guard &amp; Card B Affinity:</strong> Zero-fork <code>IOHWSensor</code> polling (<code>80°C → 1.25 GHz</code>, <code>86°C</code> panic, <code>64°C → 2.50 GHz</code>), pump <code>#6/#7</code> strictly protected, <code>com.ofc.cardaffinity</code> routes heavy workloads to the cooler CPU card.</li>
+            <li><strong>Apple Native Services &amp; Additive CAs:</strong> <code>118</code> modern Root CAs (<code>removed_count == 0</code>), <code>AOSKit</code> missing-symbol <code>dyld</code> crash guard (<code>-42001</code>), <code>CommerceKit</code> Spotlight deadlock cure, native PPC32 <code>-fobjc-gc</code> <code>.iaplugin</code> bundles, and repaired Sharing/ARD.</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>Dual Build Systems &amp; Debug/RE Suite</h3>
+          <ul>
+            <li><strong>WSL2 Cross-Toolchain (<code>build-system/wsl-cross/</code>):</strong> GCC <code>12.4.0</code> + <code>cctools-port</code> targeting <code>powerpc-apple-darwin10</code> with <code>-mno-powerpc64 -maltivec -static-libgcc -static-libstdc++</code>.</li>
+            <li><strong>On-Target PPC32 Toolchain (<code>build-system/target-ppc/</code>):</strong> Native <code>gcc 10.5.0</code>, <code>ld64-253.9</code>, <code>cmake 3.31.3</code>, <code>ninja</code>, <code>gdb-967</code> (<code>-gdwarf-2</code>), <code>radare2 5.9.8</code>, <code>ffmpeg 6.1.2</code> (pure <code>LGPL-2.1-or-later</code>).</li>
+            <li><strong>Wire Protocols:</strong> <code>OFC1</code> UDP <code>:4242</code>, Mission Control <code>:4249</code>, Companion <code>:4250</code>, OFC-Net <code>:4256</code>, XNU KDP GDB RSP bridge <code>:41140</code>.</li>
+            <li><strong>AI-Agent Ready:</strong> Ships with <a href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/AGENTS.md">AGENTS.md</a>, <a href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/sdk/OFC_AI_AGENT_SDK_REFERENCE.md">OFC_AI_AGENT_SDK_REFERENCE.md</a>, <a href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/docs/OFC_AI_AGENT_DEV_DEBUG_RE_GUIDE.md">OFC_AI_AGENT_DEV_DEBUG_RE_GUIDE.md</a>, and <code>tools/agent_lib</code>.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="grid-2" style="margin-top: 18px;">
+        <div class="panel">
+          <h3>What Full ROM/SMU/SATN Symbolication Unlocks</h3>
+          <ul>
+            <li><strong>Clean-Room Decompiler Suite (<code>devtools/host/</code>):</strong> Ships <code>200+</code> architecture dossiers and automated ELF/Ghidra/Forth/M16C extractors — zero raw Apple ROM binaries redistributed.</li>
+            <li><strong>Next-Wave G5 Ports &amp; Emulation:</strong> Ground-truth map of <code>U4</code> <code>DART</code>, <code>HT2100</code>, <code>SMU</code> (<code>"Andy"</code>/<code>"RONH"</code>), <code>SATN</code>, and <code>reroute64</code> SSE4 caves (<code>0x101390</code>) for <code>10.6.8</code>, <code>10.9+</code>, G5 <code>ARC</code>/NT, BSD/Haiku, x86 translation layers, and cycle-accurate QEMU <code>PowerMac11,2</code>.</li>
+            <li><strong>ASD-Free CPU-Swap Cure:</strong> Hidden BootROM hook <code>setenv ignore-calibration-check true</code> (<code>0xFF9A08E8</code>) eliminates permanent 100% fan roar after G5 CPU-card swaps without Apple&rsquo;s ASD disc.</li>
+            <li><strong>Breaks the AI Hallucination Wall:</strong> Pairs <code>200+</code> ground-truth silicon dossiers with <code>&lt;2 ms</code> <code>:4242</code> RPC, KDP GDB, and 200 Hz Mach profiling. See <a href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/docs/209_OFC_Community_Impact_ROM_Symbolication_AI_SDK_and_BootROM_Kudos.md">Dossier 209</a>.</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>Hidden BootROM <code>: kudos</code> (<code>0xFF9BC4E8</code>) &amp; Credits</h3>
+          <pre style="margin: 0 0 12px; padding: 12px; border-radius: 8px; background: #040810; border: 1px solid var(--line); color: #a5e8ff; font-family: var(--mono); font-size: 0.78rem; line-height: 1.4; overflow-x: auto;">This BootROM is brought to you by:
+
+Hardware Init:
+  Derrick Carty, Al Kossow,
+  Cameron Esfahani
+
+Open Firmware:
+  Dave Carlton, Martin Gross, John Hall
+  Ron Hochsprung, Jim Huffman, Fiona Jensen
+  Dennis Ruffer
+
+Diagnostics:
+  Larry Lam, Todd Rudin, David Zheng
+  Bill Weigel</pre>
+          <p style="margin: 0; color: var(--muted); font-size: 0.85rem;">
+            <strong>Ron Hochsprung</strong> signs the <code>"RONH"</code> <code>0xFC000</code> SMU Forth VM; <strong>Al Kossow</strong> founded Bitsavers / CHM preservation.
+            <strong>Upstream Thanks:</strong> <code>ML-PPC-alpha-r3c</code> author(s) (<code>Darwin 12.5.0</code> + <code>reroute</code>/<code>reroute64</code>), <code>wicknix</code> (<code>PowerFox</code>), <code>Moonchild Productions</code> (<code>UXP</code>), and MacRumors Open Firmware/PCIe pioneers (<code>joevt</code> &amp; peers).
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="hardware">
+      <h2>Hardware Support Matrix</h2>
+      <table>
+        <thead>
+          <tr><th>Model</th><th>Class</th><th>Status</th><th>Notes</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>PowerMac11,2</code></td>
+            <td>Power Mac G5 Quad / Dual-Core (PCIe)</td>
+            <td><span class="pill pill-ok">VERIFIED</span></td>
+            <td>Full <code>10.8.5 OFC v2 RC1</code>, <code>OFC-BIOS v2.2.0</code>, 42B SCOM guard, LCS pump <code>#6/#7</code> guard, 4.5–6 GB DDR2</td>
+          </tr>
+          <tr>
+            <td><code>PowerMac12,1</code></td>
+            <td>iMac G5 (iSight, PCIe)</td>
+            <td><span class="pill pill-ok">VERIFIED</span></td>
+            <td><code>OFC-Link</code>, <code>OFC-BIOS v2.2.0</code>, 10.5.8 live; 10.8.5 sanity pending</td>
+          </tr>
+          <tr>
+            <td><code>PowerMac8,1 / 8,2</code></td>
+            <td>iMac G5 (ALS / Rev A–B)</td>
+            <td><span class="pill pill-info">SUPPORTED</span></td>
+            <td>Air-cooled fan policy (<code>PUMP</code> location check); verify locally</td>
+          </tr>
+          <tr>
+            <td><code>PowerMac7,2 / 7,3 / 9,1</code></td>
+            <td>AGP Power Mac G5</td>
+            <td><span class="pill pill-warn">UNTESTED</span></td>
+            <td>Staged in <code>UNTESTED/</code>; community testers welcome (<code>PowerMac7,3</code> LCS guard active)</td>
+          </tr>
+          <tr>
+            <td>Third-Party PCIe GPUs</td>
+            <td>Universal GPU Framework (<code>AtomVM</code> / <code>BIT</code>)</td>
+            <td><span class="pill pill-warn">UNTESTED</span></td>
+            <td>Staged pending target hardware testing</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="docs">
+      <h2>Top-Level Architecture Guides &amp; Manuals</h2>
+      <p class="sec-sub">Every top-level specification, audit, and legal document is included in this repository.</p>
+      <div class="docs-grid">
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/README.md"><div class="name">README.md</div><div class="note">Full project overview, directory map &amp; cumulative engineering log.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/FEATURES_AND_HIGHLIGHTS.md"><div class="name">FEATURES_AND_HIGHLIGHTS.md</div><div class="note">RC1 feature summary, benchmarks &amp; hardware matrix.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/OFC_QUICKSTART_GUIDE.md"><div class="name">OFC_QUICKSTART_GUIDE.md</div><div class="note">Suite layers, Target Services Matrix pills &amp; OFC-Link API quickstart.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/AGENTS.md"><div class="name">AGENTS.md</div><div class="note">SDK port map &amp; mandatory hardware safety invariants.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/State.md"><div class="name">State.md</div><div class="note">Living engineering state, archive synthesis &amp; run history.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/OFC_Master_Roadmap_and_Next_Phases.md"><div class="name">OFC_Master_Roadmap_and_Next_Phases.md</div><div class="note">5-track roadmap, modern XNU/OS X porting &amp; silicon surfaces.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/OpenFirmware_Crawler_and_PowerMac_Custom_ROM_Architecture.md"><div class="name">OpenFirmware_Crawler_and_PowerMac_Custom_ROM_Architecture.md</div><div class="note">Original architecture &amp; custom BootROM roadmap.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/OF_Binary_Image_Extraction_and_ELF_Symbolication_Spec.md"><div class="name">OF_Binary_Image_Extraction_and_ELF_Symbolication_Spec.md</div><div class="note">Live extraction &amp; FirmWorks ELF symbolication spec.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/OF_Console_Beachhead_and_Archive_Review.md"><div class="name">OF_Console_Beachhead_and_Archive_Review.md</div><div class="note">Console steering, NVRAM beachhead &amp; Ethernet display design.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/G5_All_Board_NVM_and_ROM_Audit.md"><div class="name">G5_All_Board_NVM_and_ROM_Audit.md</div><div class="note">Board-wide ROM, EEPROM, Flash &amp; NVM schematic audit.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/G5_Deep_Subsystem_and_OFCLink_Manual.md"><div class="name">G5_Deep_Subsystem_and_OFCLink_Manual.md</div><div class="note">Hidden NVRAM hooks, PCIe/SMU/Flash/BootX &amp; OFC-Link manual.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/G5_Firmware_Schematic_CrossReference_and_Hidden_Secrets.md"><div class="name">G5_Firmware_Schematic_CrossReference_and_Hidden_Secrets.md</div><div class="note">6,086-symbol OF decompilation ↔ schematic cross-reference.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/G5_Schematics_Breakthroughs_and_Modern_POWER_Retrofit.md"><div class="name">G5_Schematics_Breakthroughs_and_Modern_POWER_Retrofit.md</div><div class="note">JC150 AirPort-slot BootROM override bus, J800 debug &amp; SMU JTAG mux.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/LICENSE"><div class="name">LICENSE &amp; LICENSES/</div><div class="note">Permissive first-party license + 10 verbatim upstream texts.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/THIRD_PARTY_NOTICES.md"><div class="name">THIRD_PARTY_NOTICES.md</div><div class="note">Upstream tags, licenses &amp; copyleft source policy.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/EULA.md"><div class="name">EULA.md &amp; PRIVACY.md</div><div class="note">Experimental software disclaimer, privacy policy &amp; DMCA contact.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/docs/209_OFC_Community_Impact_ROM_Symbolication_AI_SDK_and_BootROM_Kudos.md"><div class="name">docs/209 — Community Impact &amp; Kudos</div><div class="note">Full ROM/SMU/SATN symbolication unlocks, AI SDK analysis &amp; BootROM credits.</div></a>
+        <a class="doc-card" href="https://github.com/Jeff-Dauber/Open-Firmware-Crawler/blob/main/docs/210_OFC_BareMetal_VRAM_Screen_Capture_and_Easter_Egg_Playbook.md"><div class="name">docs/210 — VRAM Capture &amp; Easter Eggs</div><div class="note">Repeatable bare-metal UDP :4242 capture script, CLUT/stride gotchas &amp; 5.2.7f1 hooks.</div></a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p><strong>Open Firmware Crawler (OFC)</strong> is a 100% free, non-commercial community project. Optional hardware-lab support on <a href="https://www.patreon.com/c/OpenFirmwareCrawler" target="_blank" rel="noopener">Patreon</a> is strictly separated from distribution (zero paywalls, zero gated builds, zero DMG/ROM links).</p>
+      <p>This public source repository contains source code, Forth scripts, patches, build recipes, screenshots, and documentation only — no Apple BootROM images, OS X install media, proprietary kexts, or prebuilt disk images.</p>
+      <p><em>Apple, Mac, Mac OS X, Power Mac, iMac, Open Firmware, AirPort, iCloud, App Store, and FairPlay</em> are trademarks of Apple Inc., referenced solely for descriptive interoperability. Designated copyright / DMCA contact: <a href="mailto:DMCA@epicyclelabs.com">DMCA@epicyclelabs.com</a>.</p>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-label="Image preview">
+    <img id="lb-img" alt="">
+    <div class="cap" id="lb-cap"></div>
+  </div>
+
+  <script>
+    (function () {
+      var tabs = [
+        { file: "04_ofc_bios_f1_system_dtmap.png", alt: "OFC-BIOS F1 System", cap: "Live Open Firmware device-tree & OFC-Link topology map with real-time node inspector and 6,144 MB RAM readout." },
+        { file: "05_ofc_bios_f2_boot_targets.png", alt: "OFC-BIOS F2 Boot", cap: "Flexible hd:2..9 partition discovery, quiet graphical default (fn=1 wcte=1), verbose KDP toggle, and OF console exit." },
+        { file: "06_ofc_bios_f3_thermal_lcs.png", alt: "OFC-BIOS F3 Thermal", cap: "Read-only SATN 4-core die temps, Vcore/Idd, SMU fan array, and Delphi LCS pump #6/#7 protection readout." },
+        { file: "07_ofc_bios_f4_memory_spd.png", alt: "OFC-BIOS F4 Memory and SPD", cap: "6,144 MB /memory@0 hole-aware total, U4 memory controller state, and KeyWest I2C SPD diagnostics." },
+        { file: "08_ofc_bios_f5_cpu_oc_gate.png", alt: "OFC-BIOS F5 CPU and OC Gate", cap: "Locked-by-default experimental CPU/Vcore/DDR2/cooling controls behind explicit risk-acknowledgment unlock." },
+        { file: "09_ofc_bios_f6_pcie_gpu_nvme.png", alt: "OFC-BIOS F6 PCIe, GPU and NVMe", cap: "U4 + HT2100 PCIe slot fabric, LTSSM link state, Broadcom BCM5714 GbE status, and dual-display / NVMe hooks." },
+        { file: "10_ofc_bios_f7_net_mux_vault.png", alt: "OFC-BIOS F7 Net Mux and Vault", cap: "Simultaneous UDP :4242 / non-blanking Telnet :23 mux counters, 16 MB OFCV crash vault, and parked optical S/PDIF note." },
+        { file: "11_ofc_bios_f8_readme_manual.png", alt: "OFC-BIOS F8 README Manual", cap: "Built-in lazy-loaded two-pane README manual with searchable tree and zero text overlap." }
+      ];
+      var btns = document.querySelectorAll(".bios-tab");
+      var img = document.getElementById("bios-img");
+      var cap = document.getElementById("bios-caption");
+      var fnEl = document.getElementById("bios-file");
+      function selectTab(i) {
+        if (i < 0 || i >= tabs.length) return;
+        for (var j = 0; j < btns.length; j++) btns[j].classList.toggle("active", j === i);
+        var t = tabs[i];
+        img.src = "../assets/screenshots/" + t.file;
+        img.alt = t.alt;
+        img.setAttribute("data-cap", t.alt + " — " + t.cap);
+        cap.textContent = t.cap;
+        fnEl.textContent = t.file;
+      }
+      for (var k = 0; k < btns.length; k++) {
+        (function (idx) { btns[idx].addEventListener("click", function () { selectTab(idx); }); })(k);
+      }
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") lb.classList.remove("open");
+        if (e.key >= "1" && e.key <= "8" && document.activeElement.tagName !== "INPUT") {
+          selectTab(parseInt(e.key, 10) - 1);
+        }
+      });
+      var lb = document.getElementById("lightbox");
+      var lbImg = document.getElementById("lb-img");
+      var lbCap = document.getElementById("lb-cap");
+      document.querySelectorAll(".shot img, #bios-img").forEach(function (el) {
+        el.addEventListener("click", function () {
+          lbImg.src = el.src;
+          lbImg.alt = el.alt;
+          lbCap.textContent = el.getAttribute("data-cap") || el.alt;
+          lb.classList.add("open");
+        });
+      });
+      lb.addEventListener("click", function () { lb.classList.remove("open"); });
+    })();
+  </script>
+</body>
+</html>

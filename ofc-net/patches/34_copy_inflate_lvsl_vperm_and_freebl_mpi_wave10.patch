@@ -1,0 +1,68 @@
+diff --git a/js/src/jsstr.h b/js/src/jsstr.h
+index 0000000..0000000 100644
+--- a/js/src/jsstr.h
++++ b/js/src/jsstr.h
+@@ -298,16 +298,37 @@
+     if (srclen >= 16) {
+         while (i < srclen && (reinterpret_cast<uintptr_t>(dst + i) & 15) != 0)
+             dst[i] = src[i], i++;
+-        if (srclen - i >= 16 && (reinterpret_cast<uintptr_t>(src + i) & 15) == 0) {
++        if (srclen - i >= 16) {
+             const __vector signed char zero = {0};
+-            for (; i + 16 <= srclen; i += 16) {
+-                __vector signed char v = reinterpret_cast<__vector signed char>(
+-                    __builtin_altivec_lvx(0, reinterpret_cast<const void*>(src + i)));
+-                // Big-endian: zero in high byte -> 0x00XX per char16_t.
+-                __vector signed char hi = __builtin_altivec_vmrghb(zero, v);
+-                __vector signed char lo = __builtin_altivec_vmrglb(zero, v);
+-                __builtin_altivec_stvx(reinterpret_cast<__vector signed int>(hi), 0, reinterpret_cast<void*>(dst + i));
+-                __builtin_altivec_stvx(reinterpret_cast<__vector signed int>(lo), 0, reinterpret_cast<void*>(dst + i + 8));
++            if ((reinterpret_cast<uintptr_t>(src + i) & 15) == 0) {
++                for (; i + 16 <= srclen; i += 16) {
++                    __vector signed char v = reinterpret_cast<__vector signed char>(
++                        __builtin_altivec_lvx(0, reinterpret_cast<const void*>(src + i)));
++                    // Big-endian: zero in high byte -> 0x00XX per char16_t.
++                    __vector signed char hi = __builtin_altivec_vmrghb(zero, v);
++                    __vector signed char lo = __builtin_altivec_vmrglb(zero, v);
++                    __builtin_altivec_stvx(reinterpret_cast<__vector signed int>(hi), 0, reinterpret_cast<void*>(dst + i));
++                    __builtin_altivec_stvx(reinterpret_cast<__vector signed int>(lo), 0, reinterpret_cast<void*>(dst + i + 8));
++                }
++            } else if (i + 16 < srclen) {
++                // Unaligned src: strict guard (i + 16 < srclen) guarantees the
++                // trailing lvx(16, src + i) never reads past the buffer end.
++                __vector unsigned char perm = __builtin_altivec_lvsl(
++                    0, reinterpret_cast<const void*>(src + i));
++                __vector signed int msq = __builtin_altivec_lvx(
++                    0, reinterpret_cast<const void*>(src + i));
++                for (; i + 16 < srclen; i += 16) {
++                    __vector signed int lsq = __builtin_altivec_lvx(
++                        16, reinterpret_cast<const void*>(src + i));
++                    __vector signed char v = reinterpret_cast<__vector signed char>(
++                        __builtin_altivec_vperm_4si(
++                            msq, lsq, reinterpret_cast<__vector unsigned char>(perm)));
++                    __vector signed char hi = __builtin_altivec_vmrghb(zero, v);
++                    __vector signed char lo = __builtin_altivec_vmrglb(zero, v);
++                    __builtin_altivec_stvx(reinterpret_cast<__vector signed int>(hi), 0, reinterpret_cast<void*>(dst + i));
++                    __builtin_altivec_stvx(reinterpret_cast<__vector signed int>(lo), 0, reinterpret_cast<void*>(dst + i + 8));
++                    msq = lsq;
++                }
+             }
+         }
+     }
+diff --git a/security/nss/lib/freebl/Makefile b/security/nss/lib/freebl/Makefile
+index 0000000..0000000 100644
+--- a/security/nss/lib/freebl/Makefile
++++ b/security/nss/lib/freebl/Makefile
+@@ -784,6 +784,12 @@
+ $(OBJDIR)/$(PROG_PREFIX)ecp_secp256r1$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
+ $(OBJDIR)/$(PROG_PREFIX)ecp_secp521r1$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
+ $(OBJDIR)/$(PROG_PREFIX)ecp_25519$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
++# OFC-Net WP-3K: Extend -O3 -mtune=970 -funroll-loops to MPI bignum TUs
++# (Wave 9 CNN load_phase showed s_mpv_mul_d_add_prop: 51 samples in mpi.c).
++$(OBJDIR)/$(PROG_PREFIX)mpi$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
++$(OBJDIR)/$(PROG_PREFIX)mpmontg$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
++$(OBJDIR)/$(PROG_PREFIX)mpprime$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
++$(OBJDIR)/$(PROG_PREFIX)mp_gf2m$(OBJ_SUFFIX): CFLAGS += -O3 -mtune=970 -funroll-loops
+ ifneq ($(NSS_DISABLE_ALTIVEC),1)
+ $(OBJDIR)/$(PROG_PREFIX)gcm-ppc$(OBJ_SUFFIX): CFLAGS += -maltivec
+ $(OBJDIR)/$(PROG_PREFIX)gcm$(OBJ_SUFFIX): CFLAGS += -maltivec
